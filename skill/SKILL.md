@@ -16,10 +16,11 @@ Use the chronicle MCP tools if they are available; otherwise the `chronicle` CLI
 | Efforts and status | `list_efforts` | `chronicle efforts` |
 | An effort's notes | `effort_notes` | `chronicle notes <slug>` |
 | Draft now | `start_draft` | `chronicle draft <slug>` |
+| Redo an open draft PR under the current rules | `refresh_draft` | `chronicle refresh <slug>` |
 | Interview about a draft | `interview_brief` | `chronicle brief <slug>` |
 
 Rules:
 - Put each nudge to Mirza with its options and record only the answer he gives. Never answer nudges yourself.
 - For an interview, fetch the brief and follow it: ask him questions, work his answers into the draft in his words, commit on the draft's branch.
-- Drafting takes minutes and opens a public pull request; only start it when he asks.
+- Drafting takes minutes and opens a pull request; only start it when he asks.
 - Never merge a draft pull request; merging publishes the post.
