@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -402,7 +403,9 @@ func identifiers(s *session.Session, res classify.Result) []string {
 			}
 		}
 		for _, ip := range ipRe.FindAllString(m.Text, -1) {
-			add(ip)
+			if a := net.ParseIP(ip); a != nil && !a.IsLoopback() && !a.IsUnspecified() {
+				add(ip)
+			}
 		}
 	}
 	out := make([]string, 0, len(set))
