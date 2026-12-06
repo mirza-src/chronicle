@@ -127,15 +127,20 @@ in
                 )
               }:${lib.concatStringsSep ":" cfg.collector.extraPath}"
               # Push over HTTPS with gh's token instead of the SSH agent,
-              # which may ask for approval per use.
+              # which may ask for approval per use. The helper is a script
+              # path: systemd splits Environment values on spaces.
               "GIT_CONFIG_COUNT=3"
               "GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf"
               "GIT_CONFIG_VALUE_0=git@github.com:"
               "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
-              "GIT_CONFIG_VALUE_1=!gh auth git-credential"
+              "GIT_CONFIG_VALUE_1=${pkgs.writeShellScript "chronicle-git-credential" ''exec ${lib.getExe pkgs.gh} auth git-credential "$@"''}"
               # Commit signing would need the SSH agent too.
               "GIT_CONFIG_KEY_2=commit.gpgsign"
               "GIT_CONFIG_VALUE_2=false"
+              # Never prompt: a background service has no one to answer.
+              "GIT_TERMINAL_PROMPT=0"
+              "GIT_ASKPASS=${pkgs.coreutils}/bin/false"
+              "SSH_ASKPASS=${pkgs.coreutils}/bin/false"
             ];
           };
           Install.WantedBy = [ "graphical-session.target" ];
