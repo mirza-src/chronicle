@@ -356,6 +356,10 @@ func (c *Collector) publishDraft(ctx context.Context, slug string) (string, erro
 			}
 		}
 	}
+	// The post's own title beats the effort's working title.
+	if t := frontmatterTitle(filepath.Join(wt, path)); t != "" {
+		title = t
+	}
 	branch := branchFor(slug)
 	if err := run(ctx, wt, "git", "add", "-A", "content"); err != nil {
 		return "", err
@@ -454,4 +458,26 @@ func run(ctx context.Context, dir string, name string, args ...string) error {
 		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, out)
 	}
 	return nil
+}
+
+// frontmatterTitle reads the title: field of a Markdown file's frontmatter.
+func frontmatterTitle(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	s := string(b)
+	if !strings.HasPrefix(s, "---\n") {
+		return ""
+	}
+	end := strings.Index(s[4:], "\n---")
+	if end < 0 {
+		return ""
+	}
+	for _, line := range strings.Split(s[4:4+end], "\n") {
+		if v, ok := strings.CutPrefix(line, "title:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return ""
 }

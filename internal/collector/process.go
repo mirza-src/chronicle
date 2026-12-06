@@ -138,7 +138,7 @@ var assignSchema = map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"effort":       map[string]any{"type": "string"},
-					"new_title":    map[string]any{"type": "string"},
+					"new_title":    map[string]any{"type": "string", "description": "readable title with spaces, like a blog post title; never a slug"},
 					"new_summary":  map[string]any{"type": "string"},
 					"confidence":   map[string]any{"type": "number"},
 					"summary":      map[string]any{"type": "string"},
@@ -237,6 +237,7 @@ func (c *Collector) applyAssignment(ctx context.Context, key, title string, at t
 	slug := a.Effort
 	effortTitle := ""
 	if slug == "" {
+		a.NewTitle = readableTitle(a.NewTitle)
 		var err error
 		slug, err = c.uniqueSlug(ctx, a.NewTitle)
 		if err != nil {
@@ -563,4 +564,19 @@ func (c *Collector) CheckQuiet(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// readableTitle turns a slug-like title ("dynamic-mux-switching"), which
+// models sometimes return, into words ("Dynamic mux switching").
+func readableTitle(t string) string {
+	t = strings.TrimSpace(t)
+	if t == "" || strings.Contains(t, " ") {
+		return t
+	}
+	words := strings.FieldsFunc(t, func(r rune) bool { return r == '-' || r == '_' })
+	if len(words) < 2 {
+		return t
+	}
+	s := strings.Join(words, " ")
+	return strings.ToUpper(s[:1]) + s[1:]
 }
