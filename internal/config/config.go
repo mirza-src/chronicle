@@ -147,7 +147,7 @@ func defaults() *Config {
 		OwnAccounts: []string{"mirza-src"},
 		LLM: LLM{
 			BaseURL:           "http://127.0.0.1:9292/v1",
-			Model:             "qwen3.5-9b",
+			Model:             "qwen3.6-35b-a3b",
 			FindingsModel:     "qwen3.6-35b-a3b",
 			RunningURL:        "http://127.0.0.1:9292/running",
 			MaxForeignVRAMMiB: 3072,

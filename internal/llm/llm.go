@@ -47,6 +47,9 @@ func (c *Client) JSON(ctx context.Context, model, system, user string, schema ma
 			{Role: "user", Content: user},
 		},
 		"temperature": 0.2,
+		// Caps runaway output (a model looping on a list); a cut-off reply
+		// fails to parse and is retried smaller.
+		"max_tokens": 4096,
 		// Qwen: answer directly, no thinking pass; much faster and the
 		// output is constrained by the schema anyway.
 		"chat_template_kwargs": map[string]any{"enable_thinking": false},

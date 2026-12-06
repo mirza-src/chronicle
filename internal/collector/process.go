@@ -187,7 +187,13 @@ func (c *Collector) assign(ctx context.Context, s *session.Session) error {
 		prompt += "\n---\nShell commands typed by hand on the same machine meanwhile (may be unrelated):\n" + clip(sh, 6000)
 	}
 	var res assignResult
-	if err := c.llm().JSON(ctx, c.Cfg.LLM.Model, assignSystem, prompt, assignSchema, &res); err != nil {
+	err = c.llm().JSON(ctx, c.Cfg.LLM.Model, assignSystem, prompt, assignSchema, &res)
+	if err != nil && strings.Contains(err.Error(), "invalid JSON") {
+		// Usually a reply cut off on a long session: retry with less input.
+		prompt = "Existing efforts:\n" + eb.String() + "\n---\n" + Digest(s, c.Cfg.LLM.ContextChars/3)
+		err = c.llm().JSON(ctx, c.Cfg.LLM.Model, assignSystem, prompt, assignSchema, &res)
+	}
+	if err != nil {
 		return err
 	}
 	if res.Trivial {
