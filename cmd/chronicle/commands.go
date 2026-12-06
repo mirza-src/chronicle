@@ -1,0 +1,241 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/mirza-src/chronicle/internal/collector"
+	"github.com/mirza-src/chronicle/internal/mcpserver"
+)
+
+var version = "dev"
+
+type command struct {
+	usage   string
+	summary string
+	run     func(ctx context.Context, c *collector.Collector, args []string) error
+}
+
+var commands map[string]command
+
+func init() {
+	commands = map[string]command{
+		"serve":     {"", "run the collector continuously", func(ctx context.Context, c *collector.Collector, _ []string) error { return c.Serve(ctx) }},
+		"pass":      {"", "run one collector pass and exit", func(ctx context.Context, c *collector.Collector, _ []string) error { return c.Pass(ctx) }},
+		"ingest":    {"", "archive new and changed sessions once", cmdIngest},
+		"sessions":  {"[n]", "list archived sessions (newest first)", cmdSessions},
+		"efforts":   {"", "list efforts", cmdEfforts},
+		"notes":     {"<slug>", "show an effort's notes", cmdNotes},
+		"nudges":    {"", "answer open questions interactively", cmdNudges},
+		"answer":    {"<id> <option>", "answer one question", cmdAnswer},
+		"findings":  {"", "list findings", cmdFindings},
+		"draft":     {"<slug|finding-id>", "draft a post now (ignores the cap)", cmdDraft},
+		"interview": {"<slug>", "edit a draft through an interview (Claude Code)", cmdInterview},
+		"brief":     {"<slug>", "print the interview brief (for any agent)", cmdBrief},
+		"mcp": {"", "serve MCP over stdio", func(ctx context.Context, c *collector.Collector, _ []string) error {
+			return mcpserver.Run(ctx, c, version)
+		}},
+		"version": {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: chronicle <command> [args]\n\ncommands:")
+	names := make([]string, 0, len(commands))
+	for n := range commands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		fmt.Fprintf(os.Stderr, "  %-28s %s\n", strings.TrimSpace(n+" "+commands[n].usage), commands[n].summary)
+	}
+}
+
+func cmdIngest(ctx context.Context, c *collector.Collector, _ []string) error {
+	n, err := c.Ingest(ctx)
+	fmt.Printf("archived %d new or changed sessions\n", n)
+	return err
+}
+
+func cmdSessions(ctx context.Context, c *collector.Collector, args []string) error {
+	limit := 50
+	if len(args) > 0 {
+		limit, _ = strconv.Atoi(args[0])
+	}
+	rows, err := c.Store.DB().QueryContext(ctx, `SELECT key, dir, end, class, state FROM sessions
+		WHERE source != 'zsh' ORDER BY end DESC LIMIT ?`, limit)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "ENDED\tSTATE\tCLASS\tKEY\tDIR")
+	for rows.Next() {
+		var key, dir, class, state string
+		var end int64
+		if err := rows.Scan(&key, &dir, &end, &class, &state); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", time.Unix(end, 0).Format("2006-01-02 15:04"), state, class, key, dir)
+	}
+	return w.Flush()
+}
+
+func cmdEfforts(ctx context.Context, c *collector.Collector, _ []string) error {
+	es, err := c.Store.Efforts(ctx)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "ACTIVE\tSTATUS\tSLUG\tTITLE\tPR")
+	for _, e := range es {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.LastActive.Format("2006-01-02"), e.Status, e.Slug, e.Title, e.PRURL)
+	}
+	return w.Flush()
+}
+
+func cmdNotes(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle notes <slug>")
+	}
+	b, err := os.ReadFile(c.Cfg.NotesRepo + "/efforts/" + args[0] + ".md")
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(b)
+	return err
+}
+
+func cmdFindings(ctx context.Context, c *collector.Collector, _ []string) error {
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATUS\tTITLE\tPR")
+	for _, st := range []string{"pending", "approved", "drafted", "published", "rejected"} {
+		fs, err := c.Store.Findings(ctx, st)
+		if err != nil {
+			return err
+		}
+		for _, f := range fs {
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", f.ID, f.Status, f.Title, f.PRURL)
+		}
+	}
+	return w.Flush()
+}
+
+func cmdNudges(ctx context.Context, c *collector.Collector, _ []string) error {
+	ns, err := c.Store.OpenNudges(ctx)
+	if err != nil {
+		return err
+	}
+	if len(ns) == 0 {
+		fmt.Println("No open questions.")
+		return nil
+	}
+	in := bufio.NewReader(os.Stdin)
+	for i, n := range ns {
+		fmt.Printf("\n[%d/%d] #%d %s\n%s\n", i+1, len(ns), n.ID, n.Kind, n.Question)
+		for j, o := range n.Options {
+			fmt.Printf("  %d) %s\n", j+1, o)
+		}
+		for {
+			fmt.Print("answer (number, Enter to skip, q to quit): ")
+			line, err := in.ReadString('\n')
+			line = strings.TrimSpace(line)
+			if err != nil || line == "q" {
+				return nil
+			}
+			if line == "" {
+				break
+			}
+			ans, err := mcpserver.MatchOption(n.Options, line)
+			if err != nil {
+				fmt.Println(err)
+				continue
+			}
+			if err := c.Store.AnswerNudge(ctx, n.ID, ans); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	fmt.Println("\nRecorded. Applying answers…")
+	return c.ApplyAnswers(ctx)
+}
+
+func cmdAnswer(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: chronicle answer <id> <option>")
+	}
+	id, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil {
+		return err
+	}
+	n, err := c.Store.Nudge(ctx, id)
+	if err != nil || n == nil {
+		return fmt.Errorf("no nudge %d", id)
+	}
+	ans, err := mcpserver.MatchOption(n.Options, strings.Join(args[1:], " "))
+	if err != nil {
+		return err
+	}
+	if err := c.Store.AnswerNudge(ctx, id, ans); err != nil {
+		return err
+	}
+	return c.ApplyAnswers(ctx)
+}
+
+func cmdDraft(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle draft <slug|finding-id>")
+	}
+	var url string
+	var err error
+	var id int64
+	if _, e := fmt.Sscanf(args[0], "finding-%d", &id); e == nil {
+		url, err = c.DraftFinding(ctx, id, true)
+	} else {
+		url, err = c.DraftEffort(ctx, args[0], true)
+	}
+	if err != nil {
+		return err
+	}
+	if url == "" {
+		fmt.Println("Draft written but held back by the scan: answer with `chronicle nudges`.")
+		return nil
+	}
+	fmt.Println(url)
+	return nil
+}
+
+func cmdBrief(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle brief <slug>")
+	}
+	b, err := c.InterviewBrief(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(b)
+	return nil
+}
+
+func cmdInterview(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle interview <slug>")
+	}
+	b, err := c.InterviewBrief(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, c.Cfg.Claude, b)
+	cmd.Dir = c.Cfg.StateDir + "/worktrees/" + args[0]
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
