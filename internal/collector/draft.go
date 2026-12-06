@@ -313,10 +313,34 @@ func (c *Collector) publishDraft(ctx context.Context, slug string) (string, erro
 	wt := c.worktree(slug)
 	path, _ := c.Store.Get(ctx, "draftpath:"+slug)
 	title, _ := c.Store.Get(ctx, "drafttitle:"+slug)
+	pending, err := c.scanWorktree(ctx, slug, title, wt)
+	if err != nil || pending > 0 {
+		return "", err
+	}
+	// The post's own title beats the effort's working title.
+	if t := frontmatterTitle(filepath.Join(wt, path)); t != "" {
+		title = t
+	}
+	branch := branchFor(slug)
+	if err := run(ctx, wt, "git", "add", "-A", "content"); err != nil {
+		return "", err
+	}
+	if err := run(ctx, wt, "git", "diff", "--cached", "--quiet"); err != nil {
+		if err := run(ctx, wt, "git", "commit", "-q", "-m", "post: "+title); err != nil {
+			return "", err
+		}
+	}
+	return c.pushAndOpen(ctx, slug, wt, branch, path, title)
+}
+
+// scanWorktree scans the changed files of a draft's worktree. Hits already
+// decided are applied (redacted or replaced); undecided ones become nudges
+// and are counted in pending.
+func (c *Collector) scanWorktree(ctx context.Context, slug, title, wt string) (int, error) {
 	files := changedFiles(ctx, wt)
 	allowed, err := c.Store.ScanAllowed(ctx)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	// Apply decisions already made, then rescan.
 	repl := map[string]string{}
@@ -340,13 +364,13 @@ func (c *Collector) publishDraft(ctx context.Context, slug string) (string, erro
 					[]string{"placeholder (" + h.Placeholder() + ")", "redact", "allow (remember)"},
 					scanPayload{slug, h.Kind, h.Value, h.Placeholder()})
 				if err != nil {
-					return "", err
+					return 0, err
 				}
 			}
 		}
 	}
 	if pending > 0 {
-		return "", nil
+		return pending, nil
 	}
 	if len(repl) > 0 {
 		for _, f := range files {
@@ -356,22 +380,15 @@ func (c *Collector) publishDraft(ctx context.Context, slug string) (string, erro
 			}
 		}
 	}
-	// The post's own title beats the effort's working title.
-	if t := frontmatterTitle(filepath.Join(wt, path)); t != "" {
-		title = t
-	}
-	branch := branchFor(slug)
-	if err := run(ctx, wt, "git", "add", "-A", "content"); err != nil {
-		return "", err
-	}
-	if err := run(ctx, wt, "git", "diff", "--cached", "--quiet"); err != nil {
-		if err := run(ctx, wt, "git", "commit", "-q", "-m", "post: "+title); err != nil {
-			return "", err
-		}
-	}
+	return 0, nil
+}
+
+// pushAndOpen pushes a new draft branch and opens its pull request.
+func (c *Collector) pushAndOpen(ctx context.Context, slug, wt, branch, path, title string) (string, error) {
 	if err := run(ctx, wt, "git", "push", "-q", "-u", "origin", branch); err != nil {
 		return "", err
 	}
+	c.recordPush(ctx, slug, wt)
 	body := fmt.Sprintf("Draft by chronicle: `%s`.\n\nPost: `%s`\n\nEdit on this branch (by hand, or `chronicle interview %s`), then merge to publish.", slug, path, slug)
 	ghCmd := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch, "--title", title, "--body", body)
 	ghCmd.Dir = wt // gh finds the repository from the working directory
@@ -446,6 +463,15 @@ func (c *Collector) applyScanAnswer(ctx context.Context, n store.Nudge) error {
 		if o.Kind == "scan" && strings.HasPrefix(o.Subject, p.Slug+":") {
 			return nil
 		}
+	}
+	if st, _ := c.Store.Get(ctx, "refresh:"+p.Slug); st != "" {
+		// A refresh waiting on these answers: apply them, then finish it.
+		title, _ := c.Store.Get(ctx, "drafttitle:"+p.Slug)
+		if pending, err := c.scanWorktree(ctx, p.Slug, title, c.worktree(p.Slug)); err != nil || pending > 0 {
+			return err
+		}
+		_, err = c.finishRefresh(ctx, p.Slug)
+		return err
 	}
 	_, err = c.publishDraft(ctx, p.Slug)
 	return err

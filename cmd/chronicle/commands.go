@@ -44,6 +44,7 @@ func init() {
 			return mcpserver.Run(ctx, c, version)
 		}},
 		"status":  {"", "what chronicle is doing: efforts, drafts, questions", cmdStatus},
+		"refresh": {"<slug|finding-id> | --all", "rebuild open draft PRs on the blog branch under the current rules", cmdRefresh},
 		"version": {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
 	}
 }
@@ -310,4 +311,26 @@ func blogRepoSlug(c *collector.Collector) string {
 		u = strings.TrimPrefix(u, p)
 	}
 	return u
+}
+
+func cmdRefresh(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) == 1 && args[0] != "--all" {
+		msg, err := c.Refresh(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Println(args[0] + ": " + msg)
+		return nil
+	}
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle refresh <slug|finding-id> | --all")
+	}
+	out, err := c.RefreshAll(ctx)
+	for _, l := range out {
+		fmt.Println(l)
+	}
+	if len(out) == 0 {
+		fmt.Println("No open draft PRs.")
+	}
+	return err
 }

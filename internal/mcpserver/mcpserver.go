@@ -120,6 +120,14 @@ func Run(ctx context.Context, c *collector.Collector, version string) error {
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "refresh_draft",
+		Description: "Rebuild an open draft PR (effort slug or finding-<id>) on the blog's current branch and, if Mirza hasn't edited it, revise it to chronicle's current drafting rules. Takes minutes. Only when Mirza asks.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in slugIn) (*mcp.CallToolResult, textOut, error) {
+		msg, err := c.Refresh(ctx, in.Slug)
+		return nil, textOut{msg}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "interview_brief",
 		Description: "Get instructions for interviewing Mirza about a draft and working his answers into it. Follow the returned brief yourself.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in slugIn) (*mcp.CallToolResult, textOut, error) {

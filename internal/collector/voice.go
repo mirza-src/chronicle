@@ -191,7 +191,7 @@ How to run the interview:
 1. Read the draft and VOICE.md.
 2. Ask Mirza short questions, one or a few at a time, about what only he knows: why he started, what he expected, how he felt at the dead ends, what he would do differently, opinions on the tools. Prefer questions that would fill neutral or vague passages in the draft.
 3. Work his answers into the draft in his own words, lightly stitched, keeping his phrasing and humour. Do not invent opinions.
-4. When he is happy, commit on that branch with a one-line message and push (git -C %s commit -am "post: edit after interview" && git -C %s push).
+4. When he is happy, commit on that branch with a one-line message and push (git -C %s commit -am "edit: <what changed>" && git -C %s push).
 
 Effort notes for reference:
 %s`, filepath.Join(wt, path), branchFor(slug), wt, wt, notesText), nil
