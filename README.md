@@ -4,7 +4,7 @@ Turns AI-assisted tinkering into blog drafts, without bookkeeping.
 
 chronicle reads the sessions of the AI assistants on a machine (Claude Code, OpenCode, Zed agent threads, plus zsh history and exported cloud chats), archives them, groups them into **efforts** with a local model, keeps private effort notes, and drafts blog posts as pull requests in the writer's voice. When it can't decide something, it asks (a **nudge**), through a desktop notification and any coding agent.
 
-Built for one person's setup ([tinkering](https://github.com/mirza-src/tinkering) blog, NixOS, llama-swap); the spec is [`specs/chronicle.md`](https://github.com/mirza-src/tinkering/blob/v4/specs/chronicle.md) in the blog repo.
+Built for one person's setup ([tinkering](https://github.com/mirza-src/tinkering) blog, NixOS, llama-swap); the spec is [`specs/chronicle.md`](https://github.com/mirza-src/tinkering/blob/main/specs/chronicle.md) in the blog repo.
 
 ## How it works
 

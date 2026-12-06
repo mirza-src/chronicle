@@ -142,7 +142,7 @@ func defaults() *Config {
 		StateDir:    filepath.Join(home, ".local", "share", "chronicle"),
 		NotesRepo:   filepath.Join(home, "src", "personal", "tinkering-notes"),
 		BlogRepo:    filepath.Join(home, "src", "personal", "tinkering"),
-		BlogBranch:  "v4",
+		BlogBranch:  "main",
 		Inbox:       filepath.Join(home, ".local", "share", "chronicle-inbox"),
 		OwnAccounts: []string{"mirza-src"},
 		LLM: LLM{
