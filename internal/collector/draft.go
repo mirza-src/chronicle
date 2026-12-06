@@ -369,7 +369,9 @@ func (c *Collector) publishDraft(ctx context.Context, slug string) (string, erro
 		return "", err
 	}
 	body := fmt.Sprintf("Draft by chronicle: `%s`.\n\nPost: `%s`\n\nEdit on this branch (by hand, or `chronicle interview %s`), then merge to publish.", slug, path, slug)
-	out, err := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch, "--title", title, "--body", body).Output()
+	ghCmd := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch, "--title", title, "--body", body)
+	ghCmd.Dir = wt // gh finds the repository from the working directory
+	out, err := ghCmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

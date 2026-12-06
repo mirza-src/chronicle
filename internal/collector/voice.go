@@ -149,8 +149,10 @@ func (c *Collector) LearnVoice(ctx context.Context, slug string) error {
 	}
 	title, _ := c.Store.Get(ctx, "drafttitle:"+slug)
 	body := fmt.Sprintf("What chronicle learned from how %q was edited before publishing:\n\n%s\n\nReject this PR if the conclusion is wrong.", title, summary)
-	prOut, err := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch,
-		"--title", "voice: "+oneLine(summary, 60), "--body", body).Output()
+	ghCmd := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch,
+		"--title", "voice: "+oneLine(summary, 60), "--body", body)
+	ghCmd.Dir = wt
+	prOut, err := ghCmd.Output()
 	if err != nil {
 		return err
 	}
