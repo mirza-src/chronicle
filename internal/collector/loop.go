@@ -35,6 +35,7 @@ func (c *Collector) Pass(ctx context.Context) error {
 	if err := c.AutoDraft(ctx); err != nil {
 		c.Log.Error("drafting", "err", err)
 	}
+	_ = c.Store.Set(ctx, "last-pass", time.Now().Format(time.RFC3339))
 	c.notify(ctx)
 	return nil
 }

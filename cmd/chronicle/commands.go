@@ -43,6 +43,7 @@ func init() {
 		"mcp": {"", "serve MCP over stdio", func(ctx context.Context, c *collector.Collector, _ []string) error {
 			return mcpserver.Run(ctx, c, version)
 		}},
+		"status":  {"", "what chronicle is doing: efforts, drafts, questions", cmdStatus},
 		"version": {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
 	}
 }
@@ -238,4 +239,75 @@ func cmdInterview(ctx context.Context, c *collector.Collector, args []string) er
 	cmd.Dir = c.Cfg.StateDir + "/worktrees/" + args[0]
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+func cmdStatus(ctx context.Context, c *collector.Collector, _ []string) error {
+	db := c.Store.DB()
+	last, _ := c.Store.Get(ctx, "last-pass")
+	if t, err := time.Parse(time.RFC3339, last); err == nil {
+		fmt.Printf("Last pass: %s (%s ago)\n", t.Local().Format("Jan 2 15:04"), time.Since(t).Round(time.Minute))
+	} else {
+		fmt.Println("Last pass: never")
+	}
+
+	var waiting, done, skipped int
+	_ = db.QueryRowContext(ctx, `SELECT
+		COUNT(*) FILTER (WHERE state='new'),
+		COUNT(*) FILTER (WHERE state='processed'),
+		COUNT(*) FILTER (WHERE state='skipped')
+		FROM sessions WHERE source != 'zsh'`).Scan(&waiting, &done, &skipped)
+	fmt.Printf("Sessions: %d processed, %d waiting, %d skipped (subagents, empty)\n\n", done, waiting, skipped)
+
+	es, err := c.Store.Efforts(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Efforts:")
+	if len(es) == 0 {
+		fmt.Println("  none yet")
+	}
+	for _, e := range es {
+		line := fmt.Sprintf("  %-9s %s", e.Status, e.Title)
+		if e.PRURL != "" {
+			line += "  " + e.PRURL
+		} else if p, _ := c.Store.Get(ctx, "draftpath:"+e.Slug); p != "" {
+			line += "  (draft written, PR not open yet)"
+		}
+		fmt.Println(line)
+	}
+
+	ns, err := c.Store.OpenNudges(ctx)
+	if err != nil {
+		return err
+	}
+	kinds := map[string]int{}
+	for _, n := range ns {
+		kinds[n.Kind]++
+	}
+	fmt.Printf("\nQuestions waiting: %d", len(ns))
+	if len(ns) > 0 {
+		var parts []string
+		for k, v := range kinds {
+			parts = append(parts, fmt.Sprintf("%d %s", v, k))
+		}
+		sort.Strings(parts)
+		fmt.Printf(" (%s): answer with `chronicle nudges`", strings.Join(parts, ", "))
+	}
+	fmt.Println()
+
+	fmt.Printf("\nDraft PRs: https://github.com/%s/pulls?q=is%%3Apr+head%%3Achronicle%%2F\n", blogRepoSlug(c))
+	return nil
+}
+
+func blogRepoSlug(c *collector.Collector) string {
+	out, err := exec.Command("git", "-C", c.Cfg.BlogRepo, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return "<owner>/<repo>"
+	}
+	u := strings.TrimSpace(string(out))
+	u = strings.TrimSuffix(u, ".git")
+	for _, p := range []string{"git@github.com:", "https://github.com/"} {
+		u = strings.TrimPrefix(u, p)
+	}
+	return u
 }
