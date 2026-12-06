@@ -56,6 +56,12 @@ type Config struct {
 	// MaxOpenDrafts caps automatic drafting; manual drafts ignore it.
 	MaxOpenDrafts int `json:"maxOpenDrafts"`
 
+	// PreviewDir receives a Quartz build of each open draft PR (pr-<n>/);
+	// empty turns previews off. PreviewURL is where a web server publishes
+	// that directory.
+	PreviewDir string `json:"previewDir"`
+	PreviewURL string `json:"previewURL"`
+
 	// Claude is the claude CLI used for drafting and interviews.
 	Claude string `json:"claude"`
 	// Notify is the desktop notification command (notify-send compatible).

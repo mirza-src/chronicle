@@ -35,6 +35,9 @@ func (c *Collector) Pass(ctx context.Context) error {
 	if err := c.RefreshOutdated(ctx); err != nil {
 		c.Log.Error("refreshing drafts", "err", err)
 	}
+	if err := c.Previews(ctx); err != nil {
+		c.Log.Error("previews", "err", err)
+	}
 	if err := c.AutoDraft(ctx); err != nil {
 		c.Log.Error("drafting", "err", err)
 	}

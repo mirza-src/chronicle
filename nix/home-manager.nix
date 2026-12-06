@@ -123,6 +123,9 @@ in
                     gh
                     openssh
                     coreutils
+                    # previews: Quartz builds
+                    nodejs_24
+                    gnutar
                   ]
                 )
               }:${lib.concatStringsSep ":" cfg.collector.extraPath}"

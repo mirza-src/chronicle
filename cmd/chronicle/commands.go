@@ -45,6 +45,7 @@ func init() {
 		}},
 		"status":  {"", "what chronicle is doing: efforts, drafts, questions", cmdStatus},
 		"refresh": {"<slug|finding-id> | --all", "rebuild open draft PRs on the blog branch under the current rules", cmdRefresh},
+		"preview": {"<slug|finding-id>", "build an open draft PR's preview now and print its URL", cmdPreview},
 		"version": {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
 	}
 }
@@ -271,6 +272,9 @@ func cmdStatus(ctx context.Context, c *collector.Collector, _ []string) error {
 		line := fmt.Sprintf("  %-9s %s", e.Status, e.Title)
 		if e.PRURL != "" {
 			line += "  " + e.PRURL
+			if p, _ := c.Store.Get(ctx, "preview-url:"+e.Slug); p != "" {
+				line += "\n            preview: " + p
+			}
 		} else if p, _ := c.Store.Get(ctx, "draftpath:"+e.Slug); p != "" {
 			line += "  (draft written, PR not open yet)"
 		}
@@ -333,4 +337,16 @@ func cmdRefresh(ctx context.Context, c *collector.Collector, args []string) erro
 		fmt.Println("No open draft PRs.")
 	}
 	return err
+}
+
+func cmdPreview(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle preview <slug|finding-id>")
+	}
+	url, err := c.Preview(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(url)
+	return nil
 }
