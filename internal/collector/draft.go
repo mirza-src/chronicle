@@ -166,6 +166,15 @@ func (c *Collector) draftPrompt(ctx context.Context, slug string) (string, error
 }
 
 func (c *Collector) underCap(ctx context.Context, kind, subject, title string) bool {
+	if c.Cfg.MaxOpenDrafts == 0 {
+		// Drafting only on request: ask for each one.
+		if !strings.HasPrefix(subject, "finding-") {
+			_, _ = c.Store.AddNudge(ctx, "draft?", subject,
+				fmt.Sprintf("%q is finished and ready to draft. Write a post about it?", title),
+				[]string{"draft it", "no post"}, nil)
+		}
+		return false
+	}
 	n, err := c.openDrafts(ctx)
 	if err != nil || n < c.Cfg.MaxOpenDrafts {
 		return err == nil
