@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -110,6 +111,15 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
+	// Columns added after the first release; "duplicate column" means done.
+	for _, m := range []string{
+		`ALTER TABLE findings ADD COLUMN worth INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
+	}
 	return &Store{db: db}, nil
 }
 
@@ -154,11 +164,11 @@ type SessionRow struct {
 }
 
 // SettledSessions returns unprocessed sessions that ended before cutoff,
-// oldest first.
+// newest first: recent work matters most, the backlog follows.
 func (s *Store) SettledSessions(ctx context.Context, cutoff time.Time, limit int) ([]SessionRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT key, source, machine, dir, class, repo, state, start, end
-		FROM sessions WHERE state='new' AND end < ? ORDER BY end LIMIT ?`, cutoff.Unix(), limit)
+		FROM sessions WHERE state='new' AND end < ? ORDER BY end DESC LIMIT ?`, cutoff.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}

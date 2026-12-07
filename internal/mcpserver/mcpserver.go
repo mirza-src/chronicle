@@ -128,6 +128,14 @@ func Run(ctx context.Context, c *collector.Collector, version string) error {
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "push_draft",
+		Description: "Commit and push edits made in a draft's working copy (e.g. after an interview) to its pull request.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in slugIn) (*mcp.CallToolResult, textOut, error) {
+		url, err := c.PushDraft(ctx, in.Slug)
+		return nil, textOut{"pushed: " + url}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "interview_brief",
 		Description: "Get instructions for interviewing Mirza about a draft and working his answers into it. Follow the returned brief yourself.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in slugIn) (*mcp.CallToolResult, textOut, error) {

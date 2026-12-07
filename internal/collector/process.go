@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -32,7 +34,19 @@ func (c *Collector) llm() *llm.Client {
 }
 
 func (c *Collector) classifier() *classify.Classifier {
-	return &classify.Classifier{Cache: c.Store, OwnAccounts: c.Cfg.OwnAccounts}
+	home, _ := os.UserHomeDir()
+	return &classify.Classifier{
+		Cache: c.Store, OwnAccounts: c.Cfg.OwnAccounts,
+		Roots: classify.Roots{filepath.Join(home, "src"), home},
+		Lookup: func(ctx context.Context, repo string) string {
+			g, err := c.gh()
+			if err != nil {
+				return ""
+			}
+			owner, name, _ := strings.Cut(repo, "/")
+			return g.Visibility(ctx, owner, name)
+		},
+	}
 }
 
 func (c *Collector) notes() notes.Repo { return notes.Repo{Dir: c.Cfg.NotesRepo} }
@@ -123,95 +137,116 @@ type assignment struct {
 	FinishedWhy string   `json:"finished_why"`
 }
 
-type assignResult struct {
-	Trivial     bool         `json:"trivial"`
-	Assignments []assignment `json:"assignments"`
+// Grouping happens in two steps, because one big "assign this session to
+// one of these efforts" call made the local model pile unrelated sessions
+// onto whichever effort it saw first:
+//
+//  1. describe: the model reads the session alone (no effort list, so no
+//     pull towards existing efforts) and names each separate goal in it,
+//     with factual notes per goal.
+//  2. match: for each goal, one narrow question: is it the same goal as one
+//     of the existing efforts, or none? A goal joins an effort only on a
+//     confident match; otherwise it starts a new effort.
+
+type goalNotes struct {
+	Title       string   `json:"title"`
+	Goal        string   `json:"goal"`
+	Summary     string   `json:"summary"`
+	Tried       []string `json:"tried"`
+	Commands    []string `json:"commands"`
+	Errors      []string `json:"errors"`
+	Outcome     string   `json:"outcome"`
+	Finished    string   `json:"finished"`
+	FinishedWhy string   `json:"finished_why"`
 }
 
-var assignSchema = map[string]any{
+type describeResult struct {
+	Trivial bool        `json:"trivial"`
+	Goals   []goalNotes `json:"goals"`
+}
+
+var strList = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+
+var describeSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
 		"trivial": map[string]any{"type": "boolean"},
-		"assignments": map[string]any{
+		"goals": map[string]any{
 			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"effort":       map[string]any{"type": "string"},
-					"new_title":    map[string]any{"type": "string", "description": "readable title with spaces, like a blog post title; never a slug"},
-					"new_summary":  map[string]any{"type": "string"},
-					"confidence":   map[string]any{"type": "number"},
+					"title":        map[string]any{"type": "string", "description": "readable headline with spaces, specific to this goal; never a slug"},
+					"goal":         map[string]any{"type": "string", "description": "one sentence: what the user was trying to achieve"},
 					"summary":      map[string]any{"type": "string"},
-					"tried":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"commands":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"errors":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"tried":        strList,
+					"commands":     strList,
+					"errors":       strList,
 					"outcome":      map[string]any{"type": "string"},
 					"finished":     map[string]any{"type": "string", "enum": []string{"yes", "no", "unsure"}},
 					"finished_why": map[string]any{"type": "string"},
 				},
-				"required": []string{"effort", "new_title", "new_summary", "confidence", "summary", "tried", "commands", "errors", "outcome", "finished", "finished_why"},
+				"required": []string{"title", "goal", "summary", "tried", "commands", "errors", "outcome", "finished", "finished_why"},
 			},
 		},
 	},
-	"required": []string{"trivial", "assignments"},
+	"required": []string{"trivial", "goals"},
 }
 
-const assignSystem = `You keep a tinkerer's lab notebook. You read one AI-assistant session and decide which ongoing "efforts" it belongs to, then write factual notes for each.
+const describeSystem = `You keep a tinkerer's lab notebook. You read one AI-assistant session and write down what was worked on in it.
 
-An effort is one piece of tinkering with a single goal (e.g. "Getting OpenStack running on NixOS", "Secure Boot with TPM unlock on legion"). It can span many sessions. A session may touch several efforts, exactly one, or none.
+A session often covers more than one thing: the user asks about a second, unrelated problem in the same conversation. List each separate GOAL on its own (a goal is one specific thing the user tried to achieve, e.g. "make the laptop's function keys default to F1-F12", "switch the display between iGPU and dGPU at runtime"). Do not merge unrelated goals into one; do not split one goal into steps.
 
 Rules:
-- Match by what the work is about, not by directory. Assign to an existing effort ONLY if this session works toward that same specific goal. Many sessions happen in the same repository (e.g. a dotfiles repo) but are unrelated: a keyboard tweak and a GPU driver setup are different efforts even in the same repo. When the goal differs, propose a new effort.
-- Small, self-contained fixes that took one short session and are not interesting to read about (renaming, a one-line config change) are trivial.
-- For an existing effort set "effort" to its slug and leave new_title/new_summary empty. For a new effort set "effort" to "" and fill new_title (short, specific, like a blog post title) and new_summary (one sentence goal).
-- "trivial": true (and no assignments) for sessions with no real tinkering: a quick question, a one-line lookup, chit-chat, a failed start.
-- Work done at the user's job that is not tinkering (routine tickets, reviews) also counts as trivial unless it is clearly an exploration worth writing about.
-- confidence: 0..1 how sure you are this session belongs to that effort.
+- Skip goals that are trivial: a quick factual question, a one-line lookup, a rename, chit-chat, a failed start. If nothing is left, set "trivial": true and return no goals.
+- Routine job work (tickets, reviews) is trivial unless it is clearly an exploration worth writing about.
+- title: a specific, readable headline for that goal (words with spaces, like a blog post title).
+- goal: one sentence.
 - Notes are facts only: summary (2-4 sentences, what happened), tried (approaches, including dead ends), commands (the important shell commands actually run, verbatim, at most 15), errors (key error messages, verbatim, shortened), outcome (where it ended: worked, failed, parked, and why).
 - Never include secrets, tokens or passwords; replace them with <secret>.
-- finished: "yes" if the effort's goal was reached or explicitly given up in this session, "no" if work is clearly ongoing, "unsure" otherwise; explain in finished_why.`
+- finished: "yes" if the goal was reached or explicitly given up in this session, "no" if work is clearly ongoing, "unsure" otherwise; explain in finished_why.`
+
+type matchResult struct {
+	Match      string  `json:"match"`
+	Confidence float64 `json:"confidence"`
+	Why        string  `json:"why"`
+}
+
+const matchSystem = `You decide whether a piece of tinkering belongs to an existing effort.
+
+An effort is one piece of tinkering with ONE specific goal; it later becomes one blog post. A piece of work belongs to an effort only if it pursues the SAME goal: a reader of that effort's blog post would expect this work in it. Working in the same repository, on the same machine or with the same tools is NOT enough: "function keys default to F1-F12" and "switching the display between GPUs" are different efforts even though both are laptop tweaks in one dotfiles repo.
+
+Answer with the effort's slug in "match", or "none" if no effort has the same goal. When in doubt, answer "none". confidence: 0..1.`
 
 func (c *Collector) assign(ctx context.Context, s *session.Session) error {
-	open, err := c.Store.Efforts(ctx, "open", "parked", "finished")
-	if err != nil {
-		return err
-	}
-	var eb strings.Builder
-	if len(open) == 0 {
-		eb.WriteString("(none yet)\n")
-	}
-	for _, e := range open {
-		fmt.Fprintf(&eb, "- slug: %s | title: %s | goal: %s | last active: %s\n", e.Slug, e.Title, e.Summary, e.LastActive.Format("2006-01-02"))
-	}
-	prompt := "Existing efforts:\n" + eb.String() + "\n---\n" + Digest(s, c.Cfg.LLM.ContextChars)
+	prompt := Digest(s, c.Cfg.LLM.ContextChars)
 	if sh := c.shellDuring(ctx, s); sh != "" {
 		prompt += "\n---\nShell commands typed by hand on the same machine meanwhile (may be unrelated):\n" + clip(sh, 6000)
 	}
-	var res assignResult
-	err = c.llm().JSON(ctx, c.Cfg.LLM.Model, assignSystem, prompt, assignSchema, &res)
+	var desc describeResult
+	err := c.llm().JSON(ctx, c.Cfg.LLM.Model, describeSystem, prompt, describeSchema, &desc)
 	if err != nil && strings.Contains(err.Error(), "invalid JSON") {
 		// Usually a reply cut off on a long session: retry with less input.
-		prompt = "Existing efforts:\n" + eb.String() + "\n---\n" + Digest(s, c.Cfg.LLM.ContextChars/3)
-		err = c.llm().JSON(ctx, c.Cfg.LLM.Model, assignSystem, prompt, assignSchema, &res)
+		err = c.llm().JSON(ctx, c.Cfg.LLM.Model, describeSystem, Digest(s, c.Cfg.LLM.ContextChars/3), describeSchema, &desc)
 	}
 	if err != nil {
 		return err
 	}
-	if res.Trivial {
+	if desc.Trivial {
 		return nil
 	}
-	for _, a := range res.Assignments {
-		if a.Effort != "" && !hasEffort(open, a.Effort) {
-			// The model invented a slug; treat it as a new effort.
-			if a.NewTitle == "" {
-				a.NewTitle = a.Effort
-			}
-			a.Effort = ""
+	for _, g := range desc.Goals {
+		if strings.TrimSpace(g.Goal) == "" && strings.TrimSpace(g.Title) == "" {
+			continue
+		}
+		a, err := c.match(ctx, g)
+		if err != nil {
+			return err
 		}
 		if a.Effort != "" && a.Confidence < minConfidence {
-			_, err := c.Store.AddNudge(ctx, "assign", s.Key(),
-				fmt.Sprintf("Does the session %q (%s, %s) belong to the effort %q? (%.0f%% sure)", s.Title, s.Dir, s.End.Local().Format("Jan 2"), a.Effort, a.Confidence*100),
-				[]string{"yes", "new effort", "neither (trivial)"}, a)
+			_, err := c.Store.AddNudge(ctx, "assign", s.Key()+"#"+slugify(g.Title),
+				fmt.Sprintf("In the session %q (%s, %s): does %q belong to the effort %q? (%.0f%% sure)", s.Title, s.Dir, s.End.Local().Format("Jan 2"), g.Title, a.Effort, a.Confidence*100),
+				[]string{"yes", "new effort", "neither (trivial)"}, assignNudge{Session: s.Key(), Assignment: a})
 			if err != nil {
 				return err
 			}
@@ -222,6 +257,53 @@ func (c *Collector) assign(ctx context.Context, s *session.Session) error {
 		}
 	}
 	return nil
+}
+
+// assignNudge is the payload of an "assign" nudge.
+type assignNudge struct {
+	Session    string     `json:"session"`
+	Assignment assignment `json:"assignment"`
+}
+
+// match finds the effort a goal belongs to (Effort "" for a new one).
+func (c *Collector) match(ctx context.Context, g goalNotes) (assignment, error) {
+	a := assignment{
+		NewTitle: g.Title, NewSummary: g.Goal, Summary: g.Summary, Tried: g.Tried,
+		Commands: g.Commands, Errors: g.Errors, Outcome: g.Outcome,
+		Finished: g.Finished, FinishedWhy: g.FinishedWhy,
+	}
+	efforts, err := c.Store.Efforts(ctx, "open", "parked", "finished", "drafted")
+	if err != nil || len(efforts) == 0 {
+		return a, err
+	}
+	// The most recently active ones; a long tail only adds noise.
+	if len(efforts) > 40 {
+		efforts = efforts[:40]
+	}
+	slugs := []string{"none"}
+	var eb strings.Builder
+	for _, e := range efforts {
+		slugs = append(slugs, e.Slug)
+		fmt.Fprintf(&eb, "- %s: %s. Goal: %s\n", e.Slug, e.Title, e.Summary)
+	}
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"match":      map[string]any{"type": "string", "enum": slugs},
+			"confidence": map[string]any{"type": "number"},
+			"why":        map[string]any{"type": "string"},
+		},
+		"required": []string{"match", "confidence", "why"},
+	}
+	prompt := fmt.Sprintf("Work: %s\nGoal: %s\nWhat happened: %s\n\nExisting efforts:\n%s", g.Title, g.Goal, g.Summary, eb.String())
+	var m matchResult
+	if err := c.llm().JSON(ctx, c.Cfg.LLM.Model, matchSystem, prompt, schema, &m); err != nil {
+		return a, err
+	}
+	if m.Match != "none" && hasEffort(efforts, m.Match) {
+		a.Effort, a.Confidence = m.Match, m.Confidence
+	}
+	return a, nil
 }
 
 func hasEffort(es []store.Effort, slug string) bool {
@@ -317,6 +399,7 @@ type findingsResult struct {
 	Findings []struct {
 		Title string `json:"title"`
 		Body  string `json:"body"`
+		Worth int    `json:"worth"`
 	} `json:"findings"`
 }
 
@@ -330,8 +413,9 @@ var findingsSchema = map[string]any{
 				"properties": map[string]any{
 					"title": map[string]any{"type": "string"},
 					"body":  map[string]any{"type": "string"},
+					"worth": map[string]any{"type": "integer", "minimum": 1, "maximum": 5},
 				},
-				"required": []string{"title", "body"},
+				"required": []string{"title", "body", "worth"},
 			},
 		},
 	},
@@ -340,13 +424,20 @@ var findingsSchema = map[string]any{
 
 const findingsSystem = `You read a work session from a private company repository. Nothing about the work itself may leave: no company, customer, product, repository, project, colleague, host, cluster, domain, IP address, path or ticket names, no code copied from it, no description of what the company is building.
 
-Your job is to extract at most 3 GENERAL technical lessons that any engineer could use, the kind of thing worth a short blog post: a surprising tool behaviour, a debugging technique, a gotcha in a public open-source project or language, a useful command.
+Your job is to extract GENERAL technical lessons that any engineer could use, the kind of thing worth a short blog post: a surprising tool behaviour, a debugging technique, a gotcha in a public open-source project or language, a useful command.
+
+Prefer one strong finding per session. A session often covers several unrelated questions, though; then list one finding per genuinely separate topic. Never split one lesson into several.
 
 For each finding:
 - title: a short, general title (e.g. "Helm hooks run before CRDs are installed").
 - body: 1-3 short paragraphs: the lesson, then an INVENTED minimal example (made-up names like "example-app", "my-cluster", "foo.example.com"), then the fix or takeaway. Markdown allowed.
+- worth: 1-5, how useful it is to other engineers: 5 = surprising and broadly useful, 3 = solid but niche, 1 = obvious or only meaningful inside this project.
 
-Public open-source projects and tools (Kubernetes, Helm, Go, NixOS, systemd, ...) may be named. If the session holds nothing general and interesting, return an empty list. When in doubt, leave it out.`
+Public open-source projects and tools (Kubernetes, Helm, Go, NixOS, systemd, ...) may be named. If the session holds nothing general and interesting, return an empty list.`
+
+// minWorth: findings rated below it are kept (status "dropped") but not
+// put to Mirza.
+const minWorth = 3
 
 func (c *Collector) extractFindings(ctx context.Context, s *session.Session, res classify.Result) error {
 	var out findingsResult
@@ -362,17 +453,193 @@ func (c *Collector) extractFindings(ctx context.Context, s *session.Session, res
 			c.Log.Info("dropped finding that names private work", "session", s.Key(), "hit", hit)
 			continue
 		}
-		id, err := c.Store.AddFinding(ctx, s.Key(), f.Title, f.Body)
-		if err != nil {
+		if dup, err := c.duplicateFinding(ctx, f.Title, 0); err != nil {
 			return err
+		} else if dup != 0 {
+			c.Log.Info("skipped duplicate finding", "title", f.Title, "of", dup)
+			continue
 		}
-		if _, err := c.Store.AddNudge(ctx, "finding", fmt.Sprint(id),
-			fmt.Sprintf("New finding from private work: %q\n\n%s\n\nMay it be used for a finding post?", f.Title, f.Body),
-			[]string{"approve", "reject"}, nil); err != nil {
+		status := "pending"
+		if f.Worth < minWorth {
+			status = "dropped"
+		}
+		if _, err := c.Store.AddFindingWorth(ctx, s.Key(), f.Title, f.Body, f.Worth, status); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// duplicateFinding returns the id of a kept finding whose title says the
+// same thing (most of its words shared), ignoring the finding self.
+func (c *Collector) duplicateFinding(ctx context.Context, title string, self int64) (int64, error) {
+	for _, st := range []string{"pending", "approved", "drafted", "published"} {
+		fs, err := c.Store.Findings(ctx, st)
+		if err != nil {
+			return 0, err
+		}
+		for _, f := range fs {
+			if f.ID != self && similarTitles(f.Title, title) {
+				return f.ID, nil
+			}
+		}
+	}
+	return 0, nil
+}
+
+var stopwords = map[string]bool{"a": true, "an": true, "the": true, "in": true, "on": true, "of": true, "for": true, "to": true, "with": true, "and": true, "or": true, "is": true, "are": true, "can": true, "via": true, "when": true, "your": true, "use": true, "using": true}
+
+func titleWords(t string) map[string]bool {
+	w := map[string]bool{}
+	for _, f := range strings.FieldsFunc(strings.ToLower(t), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.')
+	}) {
+		if !stopwords[f] && len(f) > 1 {
+			w[f] = true
+		}
+	}
+	return w
+}
+
+// similarTitles: at least 60% of the shorter title's words appear in the
+// other.
+func similarTitles(a, b string) bool {
+	wa, wb := titleWords(a), titleWords(b)
+	if len(wa) > len(wb) {
+		wa, wb = wb, wa
+	}
+	if len(wa) < 2 {
+		return false
+	}
+	shared := 0
+	for w := range wa {
+		if wb[w] {
+			shared++
+		}
+	}
+	return float64(shared)/float64(len(wa)) >= 0.6
+}
+
+// ReviewFindings replaces per-finding questions with one batched question,
+// at most once a day, listing pending findings best first.
+func (c *Collector) ReviewFindings(ctx context.Context) error {
+	fs, err := c.Store.FindingsByWorth(ctx, "pending")
+	if err != nil || len(fs) == 0 {
+		return err
+	}
+	// Already asking (batch or one by one)?
+	open, err := c.Store.OpenNudges(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range open {
+		if n.Kind == "findings" || n.Kind == "finding" {
+			return nil
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d findings from private work wait for approval (best first). Approved ones become short finding posts.\n", len(fs))
+	for i, f := range fs {
+		if i == 15 {
+			fmt.Fprintf(&b, "… and %d more (`chronicle findings`)\n", len(fs)-15)
+			break
+		}
+		fmt.Fprintf(&b, "\n%d. [%d/5] %s", i+1, f.Worth, f.Title)
+	}
+	_, err = c.Store.AddNudge(ctx, "findings", "batch-"+time.Now().Format("2006-01-02"), b.String(),
+		[]string{"review one by one", "approve all", "reject all", "later"}, nil)
+	return err
+}
+
+func (c *Collector) applyFindingsBatch(ctx context.Context, ans string) error {
+	fs, err := c.Store.FindingsByWorth(ctx, "pending")
+	if err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(ans, "approve"):
+		for _, f := range fs {
+			if err := c.approveFinding(ctx, f); err != nil {
+				return err
+			}
+		}
+	case strings.HasPrefix(ans, "reject"):
+		for _, f := range fs {
+			if err := c.Store.SetFinding(ctx, f.ID, "rejected", ""); err != nil {
+				return err
+			}
+		}
+	case strings.HasPrefix(ans, "review"):
+		for _, f := range fs {
+			if _, err := c.Store.AddNudge(ctx, "finding", fmt.Sprint(f.ID),
+				fmt.Sprintf("Finding from private work [%d/5]: %q\n\n%s\n\nMay it be used for a finding post?", f.Worth, f.Title, f.Body),
+				[]string{"approve", "reject", "later"}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	// "later": asked again tomorrow (new batch subject).
+	return nil
+}
+
+func (c *Collector) approveFinding(ctx context.Context, f store.Finding) error {
+	if err := c.notes().WriteFinding(ctx, f.ID, f.Title, f.Body); err != nil {
+		return err
+	}
+	return c.Store.SetFinding(ctx, f.ID, "approved", "")
+}
+
+// RescoreFindings rates and deduplicates findings extracted before scores
+// existed. Low-rated ones and duplicates are set aside (status "dropped"),
+// never deleted: `chronicle findings dropped` lists them.
+func (c *Collector) RescoreFindings(ctx context.Context) (kept, dropped int, err error) {
+	fs, err := c.Store.Findings(ctx, "pending")
+	if err != nil {
+		return 0, 0, err
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"worth": map[string]any{"type": "integer", "minimum": 1, "maximum": 5}},
+		"required":   []string{"worth"},
+	}
+	const sys = `Rate how useful this technical lesson is to other engineers, 1-5: 5 = surprising and broadly useful, 3 = solid but niche, 1 = obvious or only meaningful inside one project.`
+	for _, f := range fs {
+		if err := ctx.Err(); err != nil {
+			return kept, dropped, err
+		}
+		if dup, err := c.duplicateFinding(ctx, f.Title, f.ID); err != nil {
+			return kept, dropped, err
+		} else if dup != 0 && dup < f.ID {
+			_ = c.Store.SetFinding(ctx, f.ID, "dropped", "")
+			dropped++
+			continue
+		}
+		w := f.Worth
+		if w == 0 {
+			var r struct {
+				Worth int `json:"worth"`
+			}
+			if err := c.llm().JSON(ctx, c.Cfg.LLM.FindingsModel, sys, f.Title+"\n\n"+f.Body, schema, &r); err != nil {
+				return kept, dropped, err
+			}
+			w = r.Worth
+			_ = c.Store.SetFindingWorth(ctx, f.ID, w)
+		}
+		if w < minWorth {
+			_ = c.Store.SetFinding(ctx, f.ID, "dropped", "")
+			dropped++
+		} else {
+			kept++
+		}
+	}
+	// Their old one-by-one questions give way to the batch.
+	open, _ := c.Store.OpenNudges(ctx)
+	for _, n := range open {
+		if n.Kind == "finding" {
+			_ = c.Store.MarkNudgeDone(ctx, n.ID)
+		}
+	}
+	return kept, dropped, nil
 }
 
 var (
@@ -464,23 +731,28 @@ func (c *Collector) applyAnswer(ctx context.Context, n store.Nudge) error {
 	ans := n.Answer
 	switch n.Kind {
 	case "assign":
-		var a assignment
-		if err := json.Unmarshal(n.Payload, &a); err != nil {
-			return err
+		var p assignNudge
+		if err := json.Unmarshal(n.Payload, &p); err != nil || p.Session == "" {
+			// Older nudges carried the assignment itself, keyed by session.
+			p = assignNudge{Session: n.Subject}
+			if err := json.Unmarshal(n.Payload, &p.Assignment); err != nil {
+				return err
+			}
 		}
-		s, err := c.Store.Session(ctx, n.Subject)
+		a := p.Assignment
+		s, err := c.Store.Session(ctx, p.Session)
 		if err != nil {
 			return err
 		}
 		switch {
 		case strings.HasPrefix(ans, "yes"):
-			return c.applyAssignment(ctx, n.Subject, s.Title, s.End, a)
+			return c.applyAssignment(ctx, p.Session, s.Title, s.End, a)
 		case strings.HasPrefix(ans, "new"):
 			a.Effort = ""
 			if a.NewTitle == "" {
 				a.NewTitle = s.Title
 			}
-			return c.applyAssignment(ctx, n.Subject, s.Title, s.End, a)
+			return c.applyAssignment(ctx, p.Session, s.Title, s.End, a)
 		}
 		return nil
 	case "finished", "quiet":
@@ -512,13 +784,15 @@ func (c *Collector) applyAnswer(ctx context.Context, n store.Nudge) error {
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(ans, "approve") {
+		switch {
+		case strings.HasPrefix(ans, "approve"):
+			return c.approveFinding(ctx, *f)
+		case strings.HasPrefix(ans, "reject"):
 			return c.Store.SetFinding(ctx, id, "rejected", "")
 		}
-		if err := c.notes().WriteFinding(ctx, id, f.Title, f.Body); err != nil {
-			return err
-		}
-		return c.Store.SetFinding(ctx, id, "approved", "")
+		return nil // later: stays pending for the next batch
+	case "findings":
+		return c.applyFindingsBatch(ctx, ans)
 	case "visibility":
 		var p struct{ Repo, Dir string }
 		_ = json.Unmarshal(n.Payload, &p)

@@ -45,6 +45,10 @@ func init() {
 		}},
 		"status":  {"", "what chronicle is doing: efforts, drafts, questions", cmdStatus},
 		"refresh": {"<slug|finding-id> | --all", "rebuild open draft PRs on the blog branch under the current rules", cmdRefresh},
+		"push":    {"<slug|finding-id>", "commit and push edits made in a draft's working copy", cmdPush},
+		"redraft": {"<slug|finding-id> [--force]", "write an open draft PR again from its notes", cmdRedraft},
+		"regroup": {"--yes", "discard efforts and group all sessions again", cmdRegroup},
+		"rescore": {"", "rate and deduplicate pending findings", cmdRescore},
 		"preview": {"<slug|finding-id>", "build an open draft PR's preview now and print its URL", cmdPreview},
 		"version": {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
 	}
@@ -119,14 +123,14 @@ func cmdNotes(ctx context.Context, c *collector.Collector, args []string) error 
 
 func cmdFindings(ctx context.Context, c *collector.Collector, _ []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tSTATUS\tTITLE\tPR")
-	for _, st := range []string{"pending", "approved", "drafted", "published", "rejected"} {
+	fmt.Fprintln(w, "ID\tSTATUS\tWORTH\tTITLE\tPR")
+	for _, st := range []string{"pending", "approved", "drafted", "published", "rejected", "dropped"} {
 		fs, err := c.Store.Findings(ctx, st)
 		if err != nil {
 			return err
 		}
 		for _, f := range fs {
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", f.ID, f.Status, f.Title, f.PRURL)
+			fmt.Fprintf(w, "%d\t%s\t%d\t%s\t%s\n", f.ID, f.Status, f.Worth, f.Title, f.PRURL)
 		}
 	}
 	return w.Flush()
@@ -304,18 +308,7 @@ func cmdStatus(ctx context.Context, c *collector.Collector, _ []string) error {
 	return nil
 }
 
-func blogRepoSlug(c *collector.Collector) string {
-	out, err := exec.Command("git", "-C", c.Cfg.BlogRepo, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return "<owner>/<repo>"
-	}
-	u := strings.TrimSpace(string(out))
-	u = strings.TrimSuffix(u, ".git")
-	for _, p := range []string{"git@github.com:", "https://github.com/"} {
-		u = strings.TrimPrefix(u, p)
-	}
-	return u
-}
+func blogRepoSlug(c *collector.Collector) string { return c.BlogGitHub() }
 
 func cmdRefresh(ctx context.Context, c *collector.Collector, args []string) error {
 	if len(args) == 1 && args[0] != "--all" {
@@ -349,4 +342,50 @@ func cmdPreview(ctx context.Context, c *collector.Collector, args []string) erro
 	}
 	fmt.Println(url)
 	return nil
+}
+
+func cmdPush(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle push <slug|finding-id>")
+	}
+	url, err := c.PushDraft(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println("pushed:", url)
+	return nil
+}
+
+func cmdRedraft(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: chronicle redraft <slug|finding-id> [--force]")
+	}
+	if len(args) > 1 && args[1] == "--force" {
+		_ = c.Store.Set(ctx, "pushed:"+args[0], "") // treat the branch as chronicle's own
+		_ = c.Store.Set(ctx, "force-redraft:"+args[0], "1")
+	}
+	msg, err := c.Redraft(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(args[0] + ": " + msg)
+	return nil
+}
+
+func cmdRegroup(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 || args[0] != "--yes" {
+		return fmt.Errorf("usage: chronicle regroup --yes\n\nDiscards all efforts and effort notes (except open and published draft PRs, which are kept and redrafted from their new notes) and processes every session again, newest first")
+	}
+	n, err := c.Regroup(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d sessions queued for regrouping; the collector works through them newest first (chronicle status).\n", n)
+	return nil
+}
+
+func cmdRescore(ctx context.Context, c *collector.Collector, _ []string) error {
+	kept, dropped, err := c.RescoreFindings(ctx)
+	fmt.Printf("findings: %d kept for review, %d set aside (low value or duplicate; `chronicle findings` shows them as dropped)\n", kept, dropped)
+	return err
 }

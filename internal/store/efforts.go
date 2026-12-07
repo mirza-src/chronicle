@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sort"
 	"time"
 )
 
@@ -99,6 +100,7 @@ func (s *Store) UpdateEffort(ctx context.Context, e *Effort) error {
 
 type Finding struct {
 	ID                                  int64
+	Worth                               int
 	Session, Title, Body, Status, PRURL string
 	Created                             time.Time
 }
@@ -113,7 +115,7 @@ func (s *Store) AddFinding(ctx context.Context, sessionKey, title, body string) 
 }
 
 func (s *Store) Findings(ctx context.Context, status string) ([]Finding, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, session, title, body, status, pr_url, created FROM findings WHERE status=? ORDER BY id`, status)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, session, title, body, status, pr_url, created, worth FROM findings WHERE status=? ORDER BY id`, status)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +124,7 @@ func (s *Store) Findings(ctx context.Context, status string) ([]Finding, error) 
 	for rows.Next() {
 		var f Finding
 		var c int64
-		if err := rows.Scan(&f.ID, &f.Session, &f.Title, &f.Body, &f.Status, &f.PRURL, &c); err != nil {
+		if err := rows.Scan(&f.ID, &f.Session, &f.Title, &f.Body, &f.Status, &f.PRURL, &c, &f.Worth); err != nil {
 			return nil, err
 		}
 		f.Created = time.Unix(c, 0)
@@ -134,8 +136,8 @@ func (s *Store) Findings(ctx context.Context, status string) ([]Finding, error) 
 func (s *Store) Finding(ctx context.Context, id int64) (*Finding, error) {
 	var f Finding
 	var c int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, session, title, body, status, pr_url, created FROM findings WHERE id=?`, id).
-		Scan(&f.ID, &f.Session, &f.Title, &f.Body, &f.Status, &f.PRURL, &c)
+	err := s.db.QueryRowContext(ctx, `SELECT id, session, title, body, status, pr_url, created, worth FROM findings WHERE id=?`, id).
+		Scan(&f.ID, &f.Session, &f.Title, &f.Body, &f.Status, &f.PRURL, &c, &f.Worth)
 	if err != nil {
 		return nil, err
 	}
@@ -299,4 +301,26 @@ func repeat(s string, n int) string {
 		out += s
 	}
 	return out
+}
+
+// AddFindingWorth stores a rated finding with the given status.
+func (s *Store) AddFindingWorth(ctx context.Context, sessionKey, title, body string, worth int, status string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO findings(session, title, body, status, worth, created) VALUES(?,?,?,?,?,?)`,
+		sessionKey, title, body, status, worth, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) SetFindingWorth(ctx context.Context, id int64, worth int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE findings SET worth=? WHERE id=?`, worth, id)
+	return err
+}
+
+// FindingsByWorth lists findings with a status, best rated first.
+func (s *Store) FindingsByWorth(ctx context.Context, status string) ([]Finding, error) {
+	fs, err := s.Findings(ctx, status)
+	sort.SliceStable(fs, func(i, j int) bool { return fs[i].Worth > fs[j].Worth })
+	return fs, err
 }
