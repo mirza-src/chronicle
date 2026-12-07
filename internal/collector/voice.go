@@ -89,6 +89,9 @@ Do not commit. When done, print one line summarising what you changed, prefixed 
 %s
 
 === Published version ===
+%s
+
+=== Mirza's review comments on the draft (often the clearest statement of what he wants) ===
 %s`
 
 // LearnVoice proposes Voice Guide changes learned from how a draft was
@@ -119,7 +122,7 @@ func (c *Collector) LearnVoice(ctx context.Context, slug string) error {
 	if strings.TrimSpace(string(first)) == strings.TrimSpace(published) {
 		return nil
 	}
-	out, err := c.claude(ctx, cp.Dir, fmt.Sprintf(voicePrompt, first, published))
+	out, err := c.claude(ctx, cp.Dir, fmt.Sprintf(voicePrompt, first, published, c.commentsText(ctx, slug)))
 	if err != nil {
 		return err
 	}

@@ -43,14 +43,15 @@ func init() {
 		"mcp": {"", "serve MCP over stdio", func(ctx context.Context, c *collector.Collector, _ []string) error {
 			return mcpserver.Run(ctx, c, version)
 		}},
-		"status":  {"", "what chronicle is doing: efforts, drafts, questions", cmdStatus},
-		"refresh": {"<slug|finding-id> | --all", "rebuild open draft PRs on the blog branch under the current rules", cmdRefresh},
-		"push":    {"<slug|finding-id>", "commit and push edits made in a draft's working copy", cmdPush},
-		"redraft": {"<slug|finding-id> [--force]", "write an open draft PR again from its notes", cmdRedraft},
-		"regroup": {"--yes", "discard efforts and group all sessions again", cmdRegroup},
-		"rescore": {"", "rate and deduplicate pending findings", cmdRescore},
-		"preview": {"<slug|finding-id>", "build an open draft PR's preview now and print its URL", cmdPreview},
-		"version": {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
+		"status":   {"", "what chronicle is doing: efforts, drafts, questions", cmdStatus},
+		"refresh":  {"<slug|finding-id> | --all", "rebuild open draft PRs on the blog branch under the current rules", cmdRefresh},
+		"comments": {"<slug|finding-id>", "work on a draft PR's new review comments now (without /chronicle)", cmdComments},
+		"push":     {"<slug|finding-id>", "commit and push edits made in a draft's working copy", cmdPush},
+		"redraft":  {"<slug|finding-id> [--force]", "write an open draft PR again from its notes", cmdRedraft},
+		"regroup":  {"--yes", "discard efforts and group all sessions again", cmdRegroup},
+		"rescore":  {"", "rate and deduplicate pending findings", cmdRescore},
+		"preview":  {"<slug|finding-id>", "build an open draft PR's preview now and print its URL", cmdPreview},
+		"version":  {"", "print the version", func(context.Context, *collector.Collector, []string) error { fmt.Println(version); return nil }},
 	}
 }
 
@@ -388,4 +389,16 @@ func cmdRescore(ctx context.Context, c *collector.Collector, _ []string) error {
 	kept, dropped, err := c.RescoreFindings(ctx)
 	fmt.Printf("findings: %d kept for review, %d set aside (low value or duplicate; `chronicle findings` shows them as dropped)\n", kept, dropped)
 	return err
+}
+
+func cmdComments(ctx context.Context, c *collector.Collector, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: chronicle comments <slug|finding-id>")
+	}
+	msg, err := c.WorkCommentsNow(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(args[0] + ": " + msg)
+	return nil
 }

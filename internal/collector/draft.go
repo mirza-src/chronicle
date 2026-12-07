@@ -404,6 +404,9 @@ func (c *Collector) pushAndOpen(ctx context.Context, slug string, cp *gitx.Copy,
 		return "", fmt.Errorf("push %s: %w", branch, err)
 	}
 	c.recordPush(ctx, slug, cp)
+	if url := c.prURL(ctx, slug); url != "" {
+		return url, nil // the PR exists already: the push updated it
+	}
 	body := fmt.Sprintf("Draft by chronicle: `%s`.\n\nPost: `%s`\n\nEdit on this branch (by hand, or `chronicle interview %s`), then merge to publish.", slug, path, slug)
 	g, err := c.gh()
 	if err != nil {

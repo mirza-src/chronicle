@@ -19,6 +19,7 @@ Use the chronicle MCP tools if they are available; otherwise the `chronicle` CLI
 | Redo an open draft PR under the current rules | `refresh_draft` | `chronicle refresh <slug>` |
 | Interview about a draft | `interview_brief` | `chronicle brief <slug>` |
 | Push edits made in a draft's copy | `push_draft` | `chronicle push <slug>` |
+| Work on PR review comments now | `work_comments` | `chronicle comments <slug>` (or write `/chronicle` on the PR) |
 
 Rules:
 - Put each nudge to Mirza with its options and record only the answer he gives. Never answer nudges yourself.

@@ -128,6 +128,14 @@ func Run(ctx context.Context, c *collector.Collector, version string) error {
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "work_comments",
+		Description: "Work on the new review comments of a draft PR now (edit the post, push, reply to each comment). Normally chronicle does this when Mirza writes /chronicle on the PR. Takes minutes. Only when Mirza asks.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in slugIn) (*mcp.CallToolResult, textOut, error) {
+		msg, err := c.WorkCommentsNow(ctx, in.Slug)
+		return nil, textOut{msg}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "push_draft",
 		Description: "Commit and push edits made in a draft's working copy (e.g. after an interview) to its pull request.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in slugIn) (*mcp.CallToolResult, textOut, error) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -191,6 +192,99 @@ func (c *Client) EditPR(ctx context.Context, url, base, title, body string) erro
 func (c *Client) Comment(ctx context.Context, url, body string) error {
 	owner, repo, n, err := ParsePRURL(url)
 	if err != nil {
+		return err
+	}
+	_, _, err = c.gh.Issues.CreateComment(ctx, owner, repo, n, github.IssueCommentRequest{Body: body + "\n\n" + Marker})
+	return err
+}
+
+// Marker is put in every comment chronicle writes, so its own comments
+// (posted with the same token) are never mistaken for Mirza's.
+const Marker = "<!-- chronicle -->"
+
+// Comment on a pull request: a general comment, a line comment on a file,
+// or a review's summary.
+type Comment struct {
+	ID       int64
+	Kind     string // issue | line | review
+	Author   string
+	Body     string
+	Path     string // line comments
+	Line     int    // line comments
+	DiffHunk string // line comments
+	At       time.Time
+}
+
+// Comments lists a pull request's comments of every kind, oldest first,
+// leaving out chronicle's own.
+func (c *Client) Comments(ctx context.Context, url string) ([]Comment, error) {
+	owner, repo, n, err := ParsePRURL(url)
+	if err != nil {
+		return nil, err
+	}
+	var out []Comment
+	add := func(cm Comment) {
+		if !strings.Contains(cm.Body, Marker) && strings.TrimSpace(cm.Body) != "" {
+			out = append(out, cm)
+		}
+	}
+	page := &github.ListOptions{PerPage: 100}
+	for {
+		ics, resp, err := c.gh.Issues.ListComments(ctx, owner, repo, n, &github.IssueListCommentsOptions{ListOptions: *page})
+		if err != nil {
+			return nil, err
+		}
+		for _, ic := range ics {
+			add(Comment{ID: ic.GetID(), Kind: "issue", Author: ic.GetUser().GetLogin(), Body: ic.GetBody(), At: ic.GetCreatedAt().Time})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		page.Page = resp.NextPage
+	}
+	page = &github.ListOptions{PerPage: 100}
+	for {
+		lcs, resp, err := c.gh.PullRequests.ListComments(ctx, owner, repo, n, &github.PullRequestListCommentsOptions{ListOptions: *page})
+		if err != nil {
+			return nil, err
+		}
+		for _, lc := range lcs {
+			add(Comment{ID: lc.GetID(), Kind: "line", Author: lc.GetUser().GetLogin(), Body: lc.GetBody(),
+				Path: lc.GetPath(), Line: lc.GetLine(), DiffHunk: lc.GetDiffHunk(), At: lc.GetCreatedAt().Time})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		page.Page = resp.NextPage
+	}
+	page = &github.ListOptions{PerPage: 100}
+	for {
+		rvs, resp, err := c.gh.PullRequests.ListReviews(ctx, owner, repo, n, page)
+		if err != nil {
+			return nil, err
+		}
+		for _, rv := range rvs {
+			add(Comment{ID: rv.GetID(), Kind: "review", Author: rv.GetUser().GetLogin(), Body: rv.GetBody(), At: rv.GetSubmittedAt().Time})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		page.Page = resp.NextPage
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
+}
+
+// Reply answers a comment: in its thread for a line comment, otherwise as
+// a new general comment. The marker is added.
+func (c *Client) Reply(ctx context.Context, url string, to Comment, body string) error {
+	owner, repo, n, err := ParsePRURL(url)
+	if err != nil {
+		return err
+	}
+	body = body + "\n\n" + Marker
+	if to.Kind == "line" {
+		_, _, err = c.gh.PullRequests.CreateCommentInReplyTo(ctx, owner, repo, n, body, to.ID)
 		return err
 	}
 	_, _, err = c.gh.Issues.CreateComment(ctx, owner, repo, n, github.IssueCommentRequest{Body: body})
