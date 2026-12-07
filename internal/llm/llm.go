@@ -8,11 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mirza-src/chronicle/internal/gpu"
 	"io"
 	"net/http"
-	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -128,7 +127,7 @@ func (c *Client) Free(ctx context.Context) error {
 			}
 		}
 	}
-	if mib, ok := foreignVRAM(ctx); ok && c.MaxForeignVRAMMiB > 0 && mib > c.MaxForeignVRAMMiB {
+	if mib, ok := gpu.ForeignMiB("llama-server"); ok && c.MaxForeignVRAMMiB > 0 && mib > c.MaxForeignVRAMMiB {
 		return fmt.Errorf("%w: other processes use %d MiB of VRAM", ErrBusy, mib)
 	}
 	return nil
@@ -168,31 +167,4 @@ func (c *Client) running(ctx context.Context) ([]string, error) {
 		out = append(out, m.Model)
 	}
 	return out, nil
-}
-
-// foreignVRAM sums VRAM used by GPU compute processes other than
-// llama-server. ok is false when nvidia-smi is unavailable.
-func foreignVRAM(ctx context.Context) (int, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "nvidia-smi",
-		"--query-compute-apps=process_name,used_memory", "--format=csv,noheader,nounits").Output()
-	if err != nil {
-		return 0, false
-	}
-	total := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		i := strings.LastIndexByte(line, ',')
-		if i < 0 {
-			continue
-		}
-		name := line[:i]
-		if strings.Contains(name, "llama-server") {
-			continue
-		}
-		if mib, err := strconv.Atoi(strings.TrimSpace(line[i+1:])); err == nil {
-			total += mib
-		}
-	}
-	return total, true
 }

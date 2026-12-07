@@ -5,8 +5,8 @@ package notes
 import (
 	"context"
 	"fmt"
+	"github.com/mirza-src/chronicle/internal/gitx"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -31,10 +31,7 @@ func (r Repo) Init(ctx context.Context) error {
 	if _, err := os.Stat(filepath.Join(r.Dir, ".git")); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(r.Dir, 0o755); err != nil {
-		return err
-	}
-	if err := r.git(ctx, "init", "-q", "-b", "main"); err != nil {
+	if _, err := gitx.Init(r.Dir); err != nil {
 		return err
 	}
 	readme := "# Tinkering notes\n\nPrivate effort notes kept by chronicle. One file per effort in efforts/, approved findings in findings/.\n"
@@ -124,25 +121,15 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func (r Repo) commit(ctx context.Context, msg string, paths ...string) error {
-	if err := r.git(ctx, append([]string{"add", "--"}, paths...)...); err != nil {
+func (r Repo) commit(_ context.Context, msg string, paths ...string) error {
+	repo, err := gitx.Init(r.Dir)
+	if err != nil {
 		return err
 	}
-	if err := r.git(ctx, "commit", "-q", "-m", msg); err != nil {
-		return err
-	}
-	// Push when a remote is configured; failures (offline) are retried by
-	// the next commit's push.
-	if out, _ := exec.CommandContext(ctx, "git", "-C", r.Dir, "remote").Output(); len(strings.TrimSpace(string(out))) > 0 {
-		_ = r.git(ctx, "push", "-q")
-	}
-	return nil
+	return gitx.CommitPaths(repo, msg, paths...)
 }
 
-func (r Repo) git(ctx context.Context, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Dir}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, out)
-	}
-	return nil
+// CommitRemoved commits the removal of files already deleted from disk.
+func (r Repo) CommitRemoved(ctx context.Context, msg string, paths ...string) error {
+	return r.commit(ctx, msg, paths...)
 }

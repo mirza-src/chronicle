@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mirza-src/chronicle/internal/config"
+	"github.com/mirza-src/chronicle/internal/ghub"
 	"github.com/mirza-src/chronicle/internal/session"
 	"github.com/mirza-src/chronicle/internal/source"
 	"github.com/mirza-src/chronicle/internal/store"
@@ -19,6 +20,8 @@ type Collector struct {
 	Cfg   *config.Config
 	Store *store.Store
 	Log   *slog.Logger
+
+	ghc *ghub.Client // GitHub API client, created on first use
 }
 
 type sink struct {

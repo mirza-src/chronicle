@@ -5,13 +5,19 @@ import (
 	"fmt"
 	"html"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/storage/memory"
+
+	"github.com/mirza-src/chronicle/internal/ghub"
 )
 
 // Previews: each open draft PR is built with Quartz into PreviewDir/pr-<n>/,
@@ -42,7 +48,7 @@ func (c *Collector) Previews(ctx context.Context) error {
 		dir := fmt.Sprintf("pr-%d", n)
 		keep[dir] = true
 		built, _ := c.Store.Get(ctx, "preview:"+p.slug)
-		if built == info.HeadRefOid && exists(filepath.Join(c.Cfg.PreviewDir, dir, "index.html")) {
+		if built == info.HeadSHA && exists(filepath.Join(c.Cfg.PreviewDir, dir, "index.html")) {
 			continue
 		}
 		if _, err := c.buildPreview(ctx, p.slug, p.url, info); err != nil {
@@ -85,15 +91,22 @@ func prNumber(url string) int {
 	return n
 }
 
-func (c *Collector) buildPreview(ctx context.Context, slug, url string, info *prInfo) (string, error) {
+func (c *Collector) buildPreview(ctx context.Context, slug, url string, info *ghub.PR) (string, error) {
 	quartz, err := c.ensureQuartz(ctx)
 	if err != nil {
 		return "", err
 	}
 	n := prNumber(url)
 	name := fmt.Sprintf("pr-%d", n)
-	repo := c.Cfg.BlogRepo
-	if err := run(ctx, repo, "git", "fetch", "-q", "origin", info.HeadRefName); err != nil {
+	mirror, err := c.draftCopy("_preview")
+	if err != nil {
+		return "", err
+	}
+	if err := mirror.Fetch(); err != nil {
+		return "", err
+	}
+	head, err := mirror.Resolve(info.HeadSHA)
+	if err != nil {
 		return "", err
 	}
 	// The PR's files, without a checkout.
@@ -102,9 +115,8 @@ func (c *Collector) buildPreview(ctx context.Context, slug, url string, info *pr
 	if err := os.MkdirAll(src, 0o700); err != nil {
 		return "", err
 	}
-	archive := exec.CommandContext(ctx, "sh", "-c", `git -C "$1" archive "$2" | tar -x -C "$3"`, "sh", repo, info.HeadRefOid, src)
-	if out, err := archive.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("export %s: %w: %s", info.HeadRefName, err, out)
+	if err := mirror.Export(head, src); err != nil {
+		return "", fmt.Errorf("export %s: %w", info.Head, err)
 	}
 	// The site's own config, served under the preview's address.
 	base := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(c.Cfg.PreviewURL, "/"), "https://"), "http://") + "/" + name
@@ -123,7 +135,7 @@ func (c *Collector) buildPreview(ctx context.Context, slug, url string, info *pr
 		{"npx", "quartz", "plugin", "install", "--config", cfgPath},
 		{"npx", "quartz", "build", "--config", cfgPath, "--directory", filepath.Join(src, "content"), "--output", tmp},
 	} {
-		if err := run(ctx, quartz, args[0], args[1:]...); err != nil {
+		if err := runTool(ctx, quartz, args[0], args[1:]...); err != nil {
 			return "", err
 		}
 	}
@@ -133,7 +145,7 @@ func (c *Collector) buildPreview(ctx context.Context, slug, url string, info *pr
 		return "", err
 	}
 	_ = os.RemoveAll(src)
-	if err := c.Store.Set(ctx, "preview:"+slug, info.HeadRefOid); err != nil {
+	if err := c.Store.Set(ctx, "preview:"+slug, info.HeadSHA); err != nil {
 		return "", err
 	}
 
@@ -144,10 +156,10 @@ func (c *Collector) buildPreview(ctx context.Context, slug, url string, info *pr
 	_ = c.Store.Set(ctx, "preview-url:"+slug, page)
 	if done, _ := c.Store.Get(ctx, "preview-commented:"+slug); done != strconv.Itoa(n) {
 		body := fmt.Sprintf("Preview (tailnet only): %s\n\nRebuilt by chronicle whenever this branch changes.", page)
-		gh := exec.CommandContext(ctx, "gh", "pr", "comment", url, "--body", body)
-		gh.Dir = repo
-		if out, err := gh.CombinedOutput(); err != nil {
-			c.Log.Warn("preview comment", "err", string(out))
+		if g, err := c.gh(); err != nil {
+			c.Log.Warn("preview comment", "err", err)
+		} else if err := g.Comment(ctx, url, body); err != nil {
+			c.Log.Warn("preview comment", "err", err)
 		} else {
 			_ = c.Store.Set(ctx, "preview-commented:"+slug, strconv.Itoa(n))
 		}
@@ -187,10 +199,10 @@ func (c *Collector) ensureQuartz(ctx context.Context) (string, error) {
 	}
 	tmp := dir + ".new"
 	_ = os.RemoveAll(tmp)
-	if err := run(ctx, c.Cfg.StateDir, "git", "clone", "-q", "--depth", "1", "--branch", want, quartzRepo, tmp); err != nil {
-		return "", err
+	if _, err := git.PlainCloneContext(ctx, tmp, false, &git.CloneOptions{URL: quartzRepo, ReferenceName: plumbing.NewTagReferenceName(want), SingleBranch: true, Depth: 1}); err != nil {
+		return "", fmt.Errorf("clone Quartz %s: %w", want, err)
 	}
-	if err := run(ctx, tmp, "npm", "ci", "--no-audit", "--no-fund"); err != nil {
+	if err := runTool(ctx, tmp, "npm", "ci", "--no-audit", "--no-fund"); err != nil {
 		return "", err
 	}
 	_ = os.RemoveAll(dir)
@@ -202,14 +214,15 @@ func (c *Collector) ensureQuartz(ctx context.Context) (string, error) {
 }
 
 func latestQuartz(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--refs", quartzRepo, "v5.*").Output()
+	rem := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{quartzRepo}})
+	refs, err := rem.ListContext(ctx, &git.ListOptions{})
 	if err != nil {
 		return "", fmt.Errorf("listing Quartz releases: %w", err)
 	}
 	var tags []string
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if i := strings.Index(l, "refs/tags/"); i >= 0 {
-			tag := l[i+len("refs/tags/"):]
+	for _, r := range refs {
+		if r.Name().IsTag() {
+			tag := r.Name().Short()
 			if regexp.MustCompile(`^v5\.\d+\.\d+$`).MatchString(tag) {
 				tags = append(tags, tag)
 			}

@@ -3,7 +3,7 @@ package collector
 import (
 	"context"
 	"fmt"
-	"os/exec"
+	"github.com/mirza-src/chronicle/internal/notify"
 	"time"
 )
 
@@ -25,6 +25,9 @@ func (c *Collector) Pass(ctx context.Context) error {
 		return err
 	} else if n > 0 {
 		c.Log.Info("processed", "sessions", n)
+	}
+	if err := c.ReviewFindings(ctx); err != nil {
+		c.Log.Error("findings review", "err", err)
 	}
 	if err := c.CheckQuiet(ctx); err != nil {
 		c.Log.Error("quiet efforts", "err", err)
@@ -70,10 +73,10 @@ func (c *Collector) Serve(ctx context.Context) error {
 
 func (c *Collector) notify(ctx context.Context) {
 	n, err := c.Store.TakeUnnotified(ctx)
-	if err != nil || n == 0 || c.Cfg.Notify == "" {
+	if err != nil || n == 0 || c.Cfg.Notify == "off" {
 		return
 	}
 	open, _ := c.Store.OpenNudges(ctx)
 	body := fmt.Sprintf("%d new, %d waiting. Answer with `chronicle nudges` or ask any agent.", n, len(open))
-	_ = exec.CommandContext(ctx, c.Cfg.Notify, "--app-name=chronicle", "chronicle has questions", body).Run()
+	_ = notify.Send("chronicle", "chronicle has questions", body)
 }

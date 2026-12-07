@@ -2,12 +2,14 @@ package collector
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/go-git/go-git/v5/plumbing"
+
+	"github.com/mirza-src/chronicle/internal/gitx"
 )
 
 // CheckPRs follows open draft pull requests: a merged one is published and
@@ -30,13 +32,9 @@ func (c *Collector) CheckPRs(ctx context.Context) error {
 		prs = append(prs, pr{fmt.Sprintf("finding-%d", f.ID), f.PRURL})
 	}
 	for _, p := range prs {
-		out, err := exec.CommandContext(ctx, "gh", "pr", "view", p.url, "--json", "state").Output()
+		st, err := c.prInfo(ctx, p.url)
 		if err != nil {
 			continue // offline; next pass
-		}
-		var st struct{ State string }
-		if json.Unmarshal(out, &st) != nil {
-			continue
 		}
 		switch st.State {
 		case "MERGED":
@@ -77,10 +75,6 @@ func (c *Collector) markPublished(ctx context.Context, slug, status string) erro
 	return c.Store.UpdateEffort(ctx, e)
 }
 
-func (c *Collector) removeWorktree(ctx context.Context, slug string) {
-	_ = run(ctx, c.Cfg.BlogRepo, "git", "worktree", "remove", "--force", c.worktree(slug))
-}
-
 const voicePrompt = `VOICE.md in this repository describes how Mirza writes his blog posts. Below is a first draft written by an AI from that guide, and the version Mirza actually published after editing it.
 
 Study what he changed: wording, tone, structure, length, what he added or cut, recurring corrections. Update VOICE.md so the next draft needs fewer of these edits:
@@ -108,28 +102,26 @@ func (c *Collector) LearnVoice(ctx context.Context, slug string) error {
 	if path == "" {
 		return nil
 	}
-	if err := run(ctx, c.Cfg.BlogRepo, "git", "fetch", "-q", "origin", c.Cfg.BlogBranch); err != nil {
-		return err
-	}
-	published, err := exec.CommandContext(ctx, "git", "-C", c.Cfg.BlogRepo, "show", "origin/"+c.Cfg.BlogBranch+":"+path).Output()
-	if err != nil {
-		return fmt.Errorf("published post %s: %w", path, err)
-	}
-	if strings.TrimSpace(string(first)) == strings.TrimSpace(string(published)) {
-		return nil
-	}
 	vslug := "voice-" + slug
-	wt, err := c.ensureWorktree(ctx, vslug)
+	cp, err := c.freshCopy(vslug)
 	if err != nil {
 		return err
 	}
 	defer c.removeWorktree(ctx, vslug)
-	out, err := c.claude(ctx, wt, fmt.Sprintf(voicePrompt, first, published))
+	head, err := cp.Head()
 	if err != nil {
 		return err
 	}
-	if err := run(ctx, wt, "git", "diff", "--quiet", "--", "VOICE.md"); err == nil {
-		return nil // unchanged
+	published, ok, err := cp.FileAt(head, path)
+	if err != nil || !ok {
+		return fmt.Errorf("published post %s not found on %s", path, c.Cfg.BlogBranch)
+	}
+	if strings.TrimSpace(string(first)) == strings.TrimSpace(published) {
+		return nil
+	}
+	out, err := c.claude(ctx, cp.Dir, fmt.Sprintf(voicePrompt, first, published))
+	if err != nil {
+		return err
 	}
 	summary := "learn from " + slug
 	for _, l := range strings.Split(out, "\n") {
@@ -137,26 +129,29 @@ func (c *Collector) LearnVoice(ctx context.Context, slug string) error {
 			summary = s
 		}
 	}
-	branch := branchFor(vslug)
-	for _, args := range [][]string{
-		{"add", "VOICE.md"},
-		{"commit", "-q", "-m", "voice: " + oneLine(summary, 60)},
-		{"push", "-q", "-u", "origin", branch},
-	} {
-		if err := run(ctx, wt, "git", args...); err != nil {
-			return err
-		}
+	committed, err := cp.CommitAll("VOICE.md", "voice: "+oneLine(summary, 60))
+	if err != nil || !committed {
+		return err // unchanged: nothing learned
 	}
-	title, _ := c.Store.Get(ctx, "drafttitle:"+slug)
-	body := fmt.Sprintf("What chronicle learned from how %q was edited before publishing:\n\n%s\n\nReject this PR if the conclusion is wrong.", title, summary)
-	ghCmd := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch,
-		"--title", "voice: "+oneLine(summary, 60), "--body", body)
-	ghCmd.Dir = wt
-	prOut, err := ghCmd.Output()
+	branch := branchFor(vslug)
+	if err := cp.Push(branch, true, plumbing.ZeroHash); err != nil {
+		return fmt.Errorf("push %s: %w", branch, err)
+	}
+	g, err := c.gh()
 	if err != nil {
 		return err
 	}
-	_, _ = c.Store.AddNudge(ctx, "voice", slug, "Voice Guide update proposed: "+strings.TrimSpace(string(prOut)), []string{"ok"}, nil)
+	owner, name, err := c.blogGitHub()
+	if err != nil {
+		return err
+	}
+	title, _ := c.Store.Get(ctx, "drafttitle:"+slug)
+	body := fmt.Sprintf("What chronicle learned from how %q was edited before publishing:\n\n%s\n\nReject this PR if the conclusion is wrong.", title, summary)
+	url, err := g.CreatePR(ctx, owner, name, c.Cfg.BlogBranch, branch, "voice: "+oneLine(summary, 60), body)
+	if err != nil {
+		return err
+	}
+	_, _ = c.Store.AddNudge(ctx, "voice", slug, "Voice Guide update proposed: "+url, []string{"ok"}, nil)
 	return nil
 }
 
@@ -168,6 +163,47 @@ func oneLine(s string, n int) string {
 	return s
 }
 
+// syncDraftCopy brings a draft's working copy to the PR branch as it is on
+// GitHub, so edits made elsewhere are not lost.
+func (c *Collector) syncDraftCopy(ctx context.Context, slug string) (*gitx.Copy, error) {
+	cp, err := c.draftCopy(slug)
+	if err != nil {
+		return nil, err
+	}
+	if err := cp.Fetch(); err != nil {
+		return nil, err
+	}
+	branch := branchFor(slug)
+	h, err := cp.Resolve("refs/remotes/origin/" + branch)
+	if err != nil {
+		return cp, nil // not pushed yet: the local branch is all there is
+	}
+	if local, err := cp.Head(); err == nil && local == h {
+		return cp, nil
+	}
+	if files, _ := cp.Changed(); len(files) > 0 {
+		return nil, fmt.Errorf("%s has uncommitted changes; commit them first (chronicle push %s)", cp.Dir, slug)
+	}
+	return cp, cp.CheckoutAt(branch, h)
+}
+
+// PushDraft pushes commits made in a draft's working copy (e.g. after an
+// interview) to its PR branch.
+func (c *Collector) PushDraft(ctx context.Context, slug string) (string, error) {
+	cp, err := c.draftCopy(slug)
+	if err != nil {
+		return "", err
+	}
+	if _, err := cp.CommitAll("", "edit: "+slug); err != nil {
+		return "", err
+	}
+	branch := branchFor(slug)
+	if err := cp.Push(branch, false, plumbing.ZeroHash); err != nil {
+		return "", fmt.Errorf("push %s: %w (if the PR changed on GitHub meanwhile, run chronicle brief %s to update the copy)", branch, err, slug)
+	}
+	return c.prURL(ctx, slug), nil
+}
+
 // InterviewBrief is the instruction set for an editing interview, usable by
 // any agent (Claude Code, OpenCode, Zed) via the CLI or MCP.
 func (c *Collector) InterviewBrief(ctx context.Context, slug string) (string, error) {
@@ -175,24 +211,23 @@ func (c *Collector) InterviewBrief(ctx context.Context, slug string) (string, er
 	if path == "" {
 		return "", fmt.Errorf("no draft for %q yet (chronicle draft %s)", slug, slug)
 	}
-	wt := c.worktree(slug)
-	if _, err := os.Stat(wt); err != nil {
-		if wt, err = c.ensureWorktree(ctx, slug); err != nil {
-			return "", err
-		}
+	cp, err := c.syncDraftCopy(ctx, slug)
+	if err != nil {
+		return "", err
 	}
+	wt := cp.Dir
 	notesText, _ := c.notes().Read(slug)
 	return fmt.Sprintf(`Interview Mirza to improve a blog draft.
 
 Draft: %s
-(Working tree on branch %s; VOICE.md in that tree describes his voice.)
+(Working copy of branch %s; VOICE.md in it describes his voice.)
 
 How to run the interview:
 1. Read the draft and VOICE.md.
 2. Ask Mirza short questions, one or a few at a time, about what only he knows: why he started, what he expected, how he felt at the dead ends, what he would do differently, opinions on the tools. Prefer questions that would fill neutral or vague passages in the draft.
 3. Work his answers into the draft in his own words, lightly stitched, keeping his phrasing and humour. Do not invent opinions.
-4. When he is happy, commit on that branch with a one-line message and push (git -C %s commit -am "edit: <what changed>" && git -C %s push).
+4. When he is happy, publish the edit to the pull request with the chronicle MCP tool push_draft (slug %q), or the command: chronicle push %s
 
 Effort notes for reference:
-%s`, filepath.Join(wt, path), branchFor(slug), wt, wt, notesText), nil
+%s`, filepath.Join(wt, path), branchFor(slug), slug, slug, notesText), nil
 }

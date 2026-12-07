@@ -3,13 +3,15 @@ package collector
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/go-git/go-git/v5/plumbing"
+
+	"github.com/mirza-src/chronicle/internal/gitx"
 	"github.com/mirza-src/chronicle/internal/scan"
 	"github.com/mirza-src/chronicle/internal/store"
 )
@@ -82,6 +84,48 @@ func (c *Collector) DraftEffort(ctx context.Context, slug string, manual bool) (
 	if !manual && !c.underCap(ctx, "finished", slug, e.Title) {
 		return "", nil
 	}
+	prompt, err := c.draftPrompt(ctx, slug)
+	if err != nil {
+		return "", err
+	}
+	return c.runDraft(ctx, job{Slug: slug, Title: e.Title, Prompt: prompt})
+}
+
+// DraftFinding writes a short finding post.
+func (c *Collector) DraftFinding(ctx context.Context, id int64, manual bool) (string, error) {
+	f, err := c.Store.Finding(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if f.PRURL != "" {
+		return f.PRURL, nil
+	}
+	slug := fmt.Sprintf("finding-%d", id)
+	if !manual && !c.underCap(ctx, "cap-finding", slug, f.Title) {
+		return "", nil
+	}
+	prompt, err := c.draftPrompt(ctx, slug)
+	if err != nil {
+		return "", err
+	}
+	return c.runDraft(ctx, job{Slug: slug, Title: f.Title, Prompt: prompt})
+}
+
+// draftPrompt is the drafter's prompt for an effort (from its notes and
+// full-detail sessions) or a finding (finding-<id>).
+func (c *Collector) draftPrompt(ctx context.Context, slug string) (string, error) {
+	var id int64
+	if _, err := fmt.Sscanf(slug, "finding-%d", &id); err == nil {
+		f, err := c.Store.Finding(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf(findingPrompt, f.Title, f.Body), nil
+	}
+	e, err := c.Store.Effort(ctx, slug)
+	if err != nil || e == nil {
+		return "", fmt.Errorf("no effort %q", slug)
+	}
 	notesText, err := c.notes().Read(slug)
 	if err != nil {
 		return "", fmt.Errorf("notes for %s: %w", slug, err)
@@ -108,25 +152,7 @@ func (c *Collector) DraftEffort(ctx context.Context, slug string, manual bool) (
 		}
 		digests.WriteString(d + "\n\n=====\n\n")
 	}
-	prompt := fmt.Sprintf(effortPrompt, e.Title, e.Summary, notesText, digests.String())
-	return c.runDraft(ctx, job{Slug: slug, Title: e.Title, Prompt: prompt})
-}
-
-// DraftFinding writes a short finding post.
-func (c *Collector) DraftFinding(ctx context.Context, id int64, manual bool) (string, error) {
-	f, err := c.Store.Finding(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	if f.PRURL != "" {
-		return f.PRURL, nil
-	}
-	slug := fmt.Sprintf("finding-%d", id)
-	if !manual && !c.underCap(ctx, "cap-finding", slug, f.Title) {
-		return "", nil
-	}
-	prompt := fmt.Sprintf(findingPrompt, f.Title, f.Body)
-	return c.runDraft(ctx, job{Slug: slug, Title: f.Title, Prompt: prompt})
+	return fmt.Sprintf(effortPrompt, e.Title, e.Summary, notesText, digests.String()), nil
 }
 
 func (c *Collector) underCap(ctx context.Context, kind, subject, title string) bool {
@@ -192,10 +218,11 @@ Do not commit. When done, print only the path of the new post on the last line, 
 // runDraft prepares the worktree, runs the drafter (Claude Code, headless)
 // and then tries to publish.
 func (c *Collector) runDraft(ctx context.Context, j job) (string, error) {
-	wt, err := c.ensureWorktree(ctx, j.Slug)
+	cp, err := c.draftCopy(j.Slug)
 	if err != nil {
 		return "", err
 	}
+	wt := cp.Dir
 	if path, _ := c.Store.Get(ctx, "draftpath:"+j.Slug); path == "" {
 		out, err := c.claude(ctx, wt, j.Prompt)
 		if err != nil {
@@ -203,7 +230,7 @@ func (c *Collector) runDraft(ctx context.Context, j job) (string, error) {
 		}
 		path = postPath(out)
 		if path == "" {
-			path = newPost(ctx, wt)
+			path = newPost(wt)
 		}
 		if path == "" {
 			return "", fmt.Errorf("drafter wrote no post for %s: %.500s", j.Slug, out)
@@ -222,22 +249,6 @@ func (c *Collector) runDraft(ctx context.Context, j job) (string, error) {
 		}
 	}
 	return c.publishDraft(ctx, j.Slug)
-}
-
-func (c *Collector) ensureWorktree(ctx context.Context, slug string) (string, error) {
-	wt := c.worktree(slug)
-	if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
-		return wt, nil
-	}
-	if err := run(ctx, c.Cfg.BlogRepo, "git", "fetch", "-q", "origin", c.Cfg.BlogBranch); err != nil {
-		return "", err
-	}
-	_ = os.MkdirAll(filepath.Dir(wt), 0o700)
-	branch := branchFor(slug)
-	if err := run(ctx, c.Cfg.BlogRepo, "git", "worktree", "add", "-q", "-B", branch, wt, "origin/"+c.Cfg.BlogBranch); err != nil {
-		return "", err
-	}
-	return wt, nil
 }
 
 func (c *Collector) claude(ctx context.Context, dir, prompt string) (string, error) {
@@ -259,20 +270,6 @@ func postPath(out string) string {
 	for i := len(lines) - 1; i >= 0; i-- {
 		if p, ok := strings.CutPrefix(strings.TrimSpace(lines[i]), "POST: "); ok {
 			return strings.Trim(strings.TrimSpace(p), "`")
-		}
-	}
-	return ""
-}
-
-// newPost finds an added Markdown file under content/ in the worktree.
-func newPost(ctx context.Context, wt string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", wt, "status", "--porcelain", "--untracked-files=all", "content").Output()
-	if err != nil {
-		return ""
-	}
-	for _, l := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(l, "?? ") && strings.HasSuffix(l, ".md") {
-			return strings.Trim(strings.TrimPrefix(l, "?? "), `"`)
 		}
 	}
 	return ""
@@ -321,23 +318,21 @@ func (c *Collector) publishDraft(ctx context.Context, slug string) (string, erro
 	if t := frontmatterTitle(filepath.Join(wt, path)); t != "" {
 		title = t
 	}
-	branch := branchFor(slug)
-	if err := run(ctx, wt, "git", "add", "-A", "content"); err != nil {
+	cp, err := c.draftCopy(slug)
+	if err != nil {
 		return "", err
 	}
-	if err := run(ctx, wt, "git", "diff", "--cached", "--quiet"); err != nil {
-		if err := run(ctx, wt, "git", "commit", "-q", "-m", "post: "+title); err != nil {
-			return "", err
-		}
+	if _, err := cp.CommitAll("content/", "post: "+title); err != nil {
+		return "", err
 	}
-	return c.pushAndOpen(ctx, slug, wt, branch, path, title)
+	return c.pushAndOpen(ctx, slug, cp, path, title)
 }
 
 // scanWorktree scans the changed files of a draft's worktree. Hits already
 // decided are applied (redacted or replaced); undecided ones become nudges
 // and are counted in pending.
 func (c *Collector) scanWorktree(ctx context.Context, slug, title, wt string) (int, error) {
-	files := changedFiles(ctx, wt)
+	files := changedFiles(wt)
 	allowed, err := c.Store.ScanAllowed(ctx)
 	if err != nil {
 		return 0, err
@@ -384,23 +379,25 @@ func (c *Collector) scanWorktree(ctx context.Context, slug, title, wt string) (i
 }
 
 // pushAndOpen pushes a new draft branch and opens its pull request.
-func (c *Collector) pushAndOpen(ctx context.Context, slug, wt, branch, path, title string) (string, error) {
-	if err := run(ctx, wt, "git", "push", "-q", "-u", "origin", branch); err != nil {
-		return "", err
+func (c *Collector) pushAndOpen(ctx context.Context, slug string, cp *gitx.Copy, path, title string) (string, error) {
+	branch := branchFor(slug)
+	if err := cp.Push(branch, false, plumbing.ZeroHash); err != nil {
+		return "", fmt.Errorf("push %s: %w", branch, err)
 	}
-	c.recordPush(ctx, slug, wt)
+	c.recordPush(ctx, slug, cp)
 	body := fmt.Sprintf("Draft by chronicle: `%s`.\n\nPost: `%s`\n\nEdit on this branch (by hand, or `chronicle interview %s`), then merge to publish.", slug, path, slug)
-	ghCmd := exec.CommandContext(ctx, "gh", "pr", "create", "--base", c.Cfg.BlogBranch, "--head", branch, "--title", title, "--body", body)
-	ghCmd.Dir = wt // gh finds the repository from the working directory
-	out, err := ghCmd.Output()
+	g, err := c.gh()
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return "", fmt.Errorf("gh pr create: %s", ee.Stderr)
-		}
 		return "", err
 	}
-	url := strings.TrimSpace(string(out))
+	owner, name, err := c.blogGitHub()
+	if err != nil {
+		return "", err
+	}
+	url, err := g.CreatePR(ctx, owner, name, c.Cfg.BlogBranch, branch, title, body)
+	if err != nil {
+		return "", fmt.Errorf("open pull request: %w", err)
+	}
 	if err := c.setPR(ctx, slug, url); err != nil {
 		return "", err
 	}
@@ -420,20 +417,6 @@ func (c *Collector) setPR(ctx context.Context, slug, url string) error {
 	e.Status, e.PRURL = "drafted", url
 	e.DraftPath, _ = c.Store.Get(ctx, "draftpath:"+slug)
 	return c.Store.UpdateEffort(ctx, e)
-}
-
-func changedFiles(ctx context.Context, wt string) []string {
-	out, err := exec.CommandContext(ctx, "git", "-C", wt, "status", "--porcelain", "--untracked-files=all").Output()
-	if err != nil {
-		return nil
-	}
-	var files []string
-	for _, l := range strings.Split(string(out), "\n") {
-		if len(l) > 3 {
-			files = append(files, strings.Trim(l[3:], `"`))
-		}
-	}
-	return files
 }
 
 func (c *Collector) applyScanAnswer(ctx context.Context, n store.Nudge) error {
@@ -475,15 +458,6 @@ func (c *Collector) applyScanAnswer(ctx context.Context, n store.Nudge) error {
 	}
 	_, err = c.publishDraft(ctx, p.Slug)
 	return err
-}
-
-func run(ctx context.Context, dir string, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, out)
-	}
-	return nil
 }
 
 // frontmatterTitle reads the title: field of a Markdown file's frontmatter.

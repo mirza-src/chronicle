@@ -24,6 +24,9 @@ type Config struct {
 	NotesRepo string `json:"notesRepo"`
 	// BlogRepo is the checkout of the public blog repository.
 	BlogRepo string `json:"blogRepo"`
+	// BlogGitHub is the blog repository on GitHub ("owner/name"); empty
+	// means: from BlogRepo's origin remote.
+	BlogGitHub string `json:"blogGitHub"`
 	// BlogBranch is the blog's published branch; draft PRs target it.
 	BlogBranch string `json:"blogBranch"`
 
@@ -64,7 +67,7 @@ type Config struct {
 
 	// Claude is the claude CLI used for drafting and interviews.
 	Claude string `json:"claude"`
-	// Notify is the desktop notification command (notify-send compatible).
+	// Notify: "off" disables desktop notifications (sent over D-Bus).
 	Notify string `json:"notify"`
 }
 
@@ -165,6 +168,6 @@ func defaults() *Config {
 		Interval:      Duration{5 * time.Minute},
 		MaxOpenDrafts: 10,
 		Claude:        "claude",
-		Notify:        "notify-send",
+		Notify:        "on",
 	}
 }

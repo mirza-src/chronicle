@@ -21,7 +21,7 @@
           version = self.shortRev or self.dirtyShortRev or "dev";
           src = self;
           subPackages = [ "cmd/chronicle" ];
-          vendorHash = "sha256-CuNFYH41sSga9HHIK0l/GoGdKtW/GnRGrgXkaRnAkjw=";
+          vendorHash = "sha256-4p4i5UjGS9yU1uPpL5QOaRr1ryiKbUSopY7NPdPZLhk=";
           env.CGO_ENABLED = 0;
           ldflags = [
             "-s"

@@ -1,6 +1,10 @@
 package classify
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/mirza-src/chronicle/internal/gitx"
+)
 
 func TestGithubRepo(t *testing.T) {
 	for in, want := range map[string]string{
@@ -10,7 +14,7 @@ func TestGithubRepo(t *testing.T) {
 		"ssh://git@github.com/owner/repo.name.git":  "owner/repo.name",
 		"git@gitlab.com:someone/thing.git":          "",
 	} {
-		if got := githubRepo(in); got != want {
+		if got := gitx.GitHubRepo(in); got != want {
 			t.Errorf("githubRepo(%q) = %q, want %q", in, got, want)
 		}
 	}

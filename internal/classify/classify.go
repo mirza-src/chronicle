@@ -6,11 +6,10 @@ package classify
 import (
 	"context"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/mirza-src/chronicle/internal/gitx"
 )
 
 type Class string
@@ -41,10 +40,12 @@ type Cache interface {
 }
 
 type Classifier struct {
+	// Roots are searched for directories that have moved.
+	Roots       Roots
 	Cache       Cache
 	OwnAccounts []string
 	// Lookup asks GitHub for a repository's visibility ("public",
-	// "private" or "" if unknown). Defaults to the gh CLI.
+	// "private" or "" if unknown); without it visibility is unknown.
 	Lookup func(ctx context.Context, repo string) string
 }
 
@@ -55,17 +56,24 @@ func (c *Classifier) Classify(ctx context.Context, dir string) Result {
 		return Result{Full, "", "no directory (inbox)"}
 	}
 	if _, err := os.Stat(dir); err != nil {
+		if strings.HasPrefix(dir, os.TempDir()+"/") || strings.HasPrefix(dir, "/tmp/") {
+			return Result{Full, "", "temporary directory, not in a repository"}
+		}
+		if moved := c.Roots.Relocate(dir); moved != "" {
+			res := c.Classify(ctx, moved)
+			res.Reason += " (moved to " + moved + ")"
+			return res
+		}
 		return Result{Unknown, "", "directory does not exist on this machine"}
 	}
-	root := repoRoot(dir)
-	if root == "" {
+	if !gitx.IsRepo(dir) {
 		return Result{Full, "", "not in a repository"}
 	}
-	remote := remoteURL(ctx, root)
+	remote := gitx.RemoteURL(dir)
 	if remote == "" {
 		return Result{Full, "", "local repository without a remote"}
 	}
-	repo := githubRepo(remote)
+	repo := gitx.GitHubRepo(remote)
 	if repo == "" {
 		return Result{Unknown, remote, "remote is not on GitHub"}
 	}
@@ -98,78 +106,12 @@ func (c *Classifier) visibility(ctx context.Context, repo string) string {
 			return v
 		}
 	}
-	lookup := c.Lookup
-	if lookup == nil {
-		lookup = ghVisibility
+	if c.Lookup == nil {
+		return ""
 	}
-	v := lookup(ctx, repo)
+	v := c.Lookup(ctx, repo)
 	if v != "" && c.Cache != nil {
 		_ = c.Cache.SetVisibility(ctx, repo, v)
 	}
 	return v
-}
-
-func ghVisibility(ctx context.Context, repo string) string {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "api", "repos/"+repo, "--jq", ".visibility").Output()
-	if err != nil {
-		// 404 for a repo we can't see: treat as private (it exists for
-		// someone, not publicly).
-		if ee, ok := err.(*exec.ExitError); ok && strings.Contains(string(ee.Stderr), "Not Found") {
-			return "private"
-		}
-		return ""
-	}
-	switch v := strings.TrimSpace(string(out)); v {
-	case "public":
-		return "public"
-	case "private", "internal":
-		return "private"
-	}
-	return ""
-}
-
-func repoRoot(dir string) string {
-	for d := dir; ; d = filepath.Dir(d) {
-		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
-			return d
-		}
-		if p := filepath.Dir(d); p == d {
-			return ""
-		}
-	}
-}
-
-// remoteURL prefers "origin", else the first remote.
-func remoteURL(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "remote").Output()
-	if err != nil {
-		return ""
-	}
-	remotes := strings.Fields(string(out))
-	if len(remotes) == 0 {
-		return ""
-	}
-	name := remotes[0]
-	for _, r := range remotes {
-		if r == "origin" {
-			name = r
-		}
-	}
-	u, err := exec.CommandContext(ctx, "git", "-C", root, "remote", "get-url", name).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(u))
-}
-
-var ghRe = regexp.MustCompile(`github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$`)
-
-func githubRepo(remote string) string {
-	m := ghRe.FindStringSubmatch(remote)
-	if m == nil {
-		return ""
-	}
-	return m[1] + "/" + m[2]
 }
