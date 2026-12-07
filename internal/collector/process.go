@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -94,6 +95,16 @@ func (c *Collector) processSession(ctx context.Context, r store.SessionRow) erro
 	if v, _ := c.Store.Get(ctx, "deny-dir:"+s.Dir); v != "" {
 		return c.Store.SetSessionState(ctx, r.Key, "skipped")
 	}
+	// A resumed session: only what was added since it was last processed.
+	total := len(s.Messages)
+	if done, _ := c.Store.Get(ctx, "processed-msgs:"+r.Key); done != "" {
+		if n, err := strconv.Atoi(done); err == nil && n > 0 && n <= total {
+			s.Messages = s.Messages[n:]
+			if s.Empty() {
+				return c.Store.SetSessionState(ctx, r.Key, "processed")
+			}
+		}
+	}
 	if v, _ := c.Store.Get(ctx, "full-dir:"+s.Dir); v != "" && res.Class == classify.Unknown {
 		res.Class = classify.Full
 	}
@@ -118,6 +129,7 @@ func (c *Collector) processSession(ctx context.Context, r store.SessionRow) erro
 	if err != nil {
 		return err
 	}
+	_ = c.Store.Set(ctx, "processed-msgs:"+r.Key, strconv.Itoa(total))
 	return c.Store.SetSessionState(ctx, r.Key, "processed")
 }
 

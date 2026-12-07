@@ -31,6 +31,7 @@ func (c *Collector) Regroup(ctx context.Context) (int, error) {
 	}
 	rows.Close()
 	for _, q := range []string{
+		`DELETE FROM kv WHERE key LIKE 'processed-msgs:%' AND substr(key, 16) IN (SELECT key FROM sessions WHERE class IN ('full','unknown',''))`,
 		`DELETE FROM effort_sessions`,
 		`DELETE FROM efforts WHERE status NOT IN ('drafted','published')`,
 		`DELETE FROM nudges WHERE answered=0 AND kind IN ('assign','finished','quiet','visibility','cap')`,
