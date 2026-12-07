@@ -13,14 +13,15 @@ type Effort struct {
 	Slug, Title, Summary, Status  string
 	Created, LastActive, AskAfter time.Time
 	PRURL, DraftPath              string
+	Worth                         int
 }
 
-const effortCols = `slug, title, summary, status, created, last_active, ask_after, pr_url, draft_path`
+const effortCols = `slug, title, summary, status, created, last_active, ask_after, pr_url, draft_path, worth`
 
 func scanEffort(sc interface{ Scan(...any) error }) (Effort, error) {
 	var e Effort
 	var c, l, a int64
-	err := sc.Scan(&e.Slug, &e.Title, &e.Summary, &e.Status, &c, &l, &a, &e.PRURL, &e.DraftPath)
+	err := sc.Scan(&e.Slug, &e.Title, &e.Summary, &e.Status, &c, &l, &a, &e.PRURL, &e.DraftPath, &e.Worth)
 	e.Created, e.LastActive, e.AskAfter = time.Unix(c, 0), time.Unix(l, 0), time.Unix(a, 0)
 	return e, err
 }
@@ -64,9 +65,9 @@ func (s *Store) Effort(ctx context.Context, slug string) (*Effort, error) {
 	return &e, nil
 }
 
-func (s *Store) CreateEffort(ctx context.Context, slug, title, summary string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO efforts (slug, title, summary, created, last_active)
-		VALUES (?, ?, ?, ?, ?)`, slug, title, summary, at.Unix(), at.Unix())
+func (s *Store) CreateEffort(ctx context.Context, slug, title, summary string, worth int, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO efforts (slug, title, summary, worth, created, last_active)
+		VALUES (?, ?, ?, ?, ?, ?)`, slug, title, summary, worth, at.Unix(), at.Unix())
 	return err
 }
 
@@ -323,4 +324,10 @@ func (s *Store) FindingsByWorth(ctx context.Context, status string) ([]Finding, 
 	fs, err := s.Findings(ctx, status)
 	sort.SliceStable(fs, func(i, j int) bool { return fs[i].Worth > fs[j].Worth })
 	return fs, err
+}
+
+// RaiseEffortWorth keeps an effort's rating at the best of its goals.
+func (s *Store) RaiseEffortWorth(ctx context.Context, slug string, worth int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE efforts SET worth = MAX(worth, ?) WHERE slug=?`, worth, slug)
+	return err
 }

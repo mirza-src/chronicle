@@ -114,6 +114,7 @@ func Open(dir string) (*Store, error) {
 	// Columns added after the first release; "duplicate column" means done.
 	for _, m := range []string{
 		`ALTER TABLE findings ADD COLUMN worth INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE efforts ADD COLUMN worth INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			db.Close()

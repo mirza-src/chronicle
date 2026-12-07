@@ -51,6 +51,16 @@ func (c *Collector) AutoDraft(ctx context.Context) error {
 		return err
 	}
 	for _, e := range es {
+		if e.Worth < minAutoDraftWorth {
+			// Finished, but maybe not worth a post: ask once.
+			_, err := c.Store.AddNudge(ctx, "draft?", e.Slug,
+				fmt.Sprintf("%q is finished but looks minor (%d/5). Write a post about it?", e.Title, e.Worth),
+				[]string{"draft it", "no post"}, nil)
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := c.DraftEffort(ctx, e.Slug, false); err != nil {
 			return err
 		}

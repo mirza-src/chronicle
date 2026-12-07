@@ -273,7 +273,7 @@ func cmdStatus(ctx context.Context, c *collector.Collector, _ []string) error {
 		fmt.Println("  none yet")
 	}
 	for _, e := range es {
-		line := fmt.Sprintf("  %-9s %s", e.Status, e.Title)
+		line := fmt.Sprintf("  %-9s %d/5  %s", e.Status, e.Worth, e.Title)
 		if e.PRURL != "" {
 			line += "  " + e.PRURL
 			if p, _ := c.Store.Get(ctx, "preview-url:"+e.Slug); p != "" {

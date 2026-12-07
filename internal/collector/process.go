@@ -25,6 +25,13 @@ import (
 // Mirza instead of applied.
 const minConfidence = 0.6
 
+// Post-worthiness (1-5): goals below minEffortWorth never start an effort;
+// efforts below minAutoDraftWorth are not drafted without asking.
+const (
+	minEffortWorth    = 3
+	minAutoDraftWorth = 4
+)
+
 func (c *Collector) llm() *llm.Client {
 	return &llm.Client{
 		BaseURL:           c.Cfg.LLM.BaseURL,
@@ -147,6 +154,7 @@ type assignment struct {
 	Outcome     string   `json:"outcome"`
 	Finished    string   `json:"finished"`
 	FinishedWhy string   `json:"finished_why"`
+	Worth       int      `json:"worth"`
 }
 
 // Grouping happens in two steps, because one big "assign this session to
@@ -170,6 +178,7 @@ type goalNotes struct {
 	Outcome     string   `json:"outcome"`
 	Finished    string   `json:"finished"`
 	FinishedWhy string   `json:"finished_why"`
+	Worth       int      `json:"worth"`
 }
 
 type describeResult struct {
@@ -197,8 +206,9 @@ var describeSchema = map[string]any{
 					"outcome":      map[string]any{"type": "string"},
 					"finished":     map[string]any{"type": "string", "enum": []string{"yes", "no", "unsure"}},
 					"finished_why": map[string]any{"type": "string"},
+					"worth":        map[string]any{"type": "integer", "minimum": 1, "maximum": 5, "description": "how interesting this would be as a blog post"},
 				},
-				"required": []string{"title", "goal", "summary", "tried", "commands", "errors", "outcome", "finished", "finished_why"},
+				"required": []string{"title", "goal", "summary", "tried", "commands", "errors", "outcome", "finished", "finished_why", "worth"},
 			},
 		},
 	},
@@ -215,6 +225,7 @@ Rules:
 - title: a specific, readable headline for that goal (words with spaces, like a blog post title).
 - goal: one sentence.
 - Notes are facts only: summary (2-4 sentences, what happened), tried (approaches, including dead ends), commands (the important shell commands actually run, verbatim, at most 15), errors (key error messages, verbatim, shortened), outcome (where it ended: worked, failed, parked, and why).
+- worth: 1-5, how interesting this goal would be as (part of) a blog post about tinkering: 5 = a real adventure with problems, dead ends and a payoff that others would search for; 4 = a solid how-to or debugging story; 3 = a small but non-obvious trick; 2 = routine maintenance (bump inputs, fix lint, rename, update a path, commit or clone something, tweak a setting); 1 = nothing to tell.
 - Never include secrets, tokens or passwords; replace them with <secret>.
 - finished: "yes" if the goal was reached or explicitly given up in this session, "no" if work is clearly ongoing, "unsure" otherwise; explain in finished_why.`
 
@@ -255,6 +266,10 @@ func (c *Collector) assign(ctx context.Context, s *session.Session) error {
 		if err != nil {
 			return err
 		}
+		// Minor goals only add to an effort that exists; they never start one.
+		if a.Effort == "" && g.Worth < minEffortWorth {
+			continue
+		}
 		if a.Effort != "" && a.Confidence < minConfidence {
 			_, err := c.Store.AddNudge(ctx, "assign", s.Key()+"#"+slugify(g.Title),
 				fmt.Sprintf("In the session %q (%s, %s): does %q belong to the effort %q? (%.0f%% sure)", s.Title, s.Dir, s.End.Local().Format("Jan 2"), g.Title, a.Effort, a.Confidence*100),
@@ -283,6 +298,7 @@ func (c *Collector) match(ctx context.Context, g goalNotes) (assignment, error) 
 		NewTitle: g.Title, NewSummary: g.Goal, Summary: g.Summary, Tried: g.Tried,
 		Commands: g.Commands, Errors: g.Errors, Outcome: g.Outcome,
 		Finished: g.Finished, FinishedWhy: g.FinishedWhy,
+		Worth: g.Worth,
 	}
 	efforts, err := c.Store.Efforts(ctx, "open", "parked", "finished", "drafted")
 	if err != nil || len(efforts) == 0 {
@@ -338,13 +354,16 @@ func (c *Collector) applyAssignment(ctx context.Context, key, title string, at t
 			return err
 		}
 		effortTitle = a.NewTitle
-		if err := c.Store.CreateEffort(ctx, slug, a.NewTitle, a.NewSummary, at); err != nil {
+		if err := c.Store.CreateEffort(ctx, slug, a.NewTitle, a.NewSummary, a.Worth, at); err != nil {
 			return err
 		}
 	} else if e, err := c.Store.Effort(ctx, slug); err == nil && e != nil {
 		effortTitle = e.Title
 	}
 	if err := c.Store.LinkSession(ctx, slug, key, at); err != nil {
+		return err
+	}
+	if err := c.Store.RaiseEffortWorth(ctx, slug, a.Worth); err != nil {
 		return err
 	}
 	if title == "" {
@@ -805,6 +824,17 @@ func (c *Collector) applyAnswer(ctx context.Context, n store.Nudge) error {
 		return nil // later: stays pending for the next batch
 	case "findings":
 		return c.applyFindingsBatch(ctx, ans)
+	case "draft?":
+		e, err := c.Store.Effort(ctx, n.Subject)
+		if err != nil || e == nil {
+			return err
+		}
+		if strings.HasPrefix(ans, "draft") {
+			_, err := c.DraftEffort(ctx, e.Slug, true)
+			return err
+		}
+		e.Status = "closed"
+		return c.Store.UpdateEffort(ctx, e)
 	case "visibility":
 		var p struct{ Repo, Dir string }
 		_ = json.Unmarshal(n.Payload, &p)
