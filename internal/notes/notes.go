@@ -8,6 +8,7 @@ import (
 	"github.com/mirza-src/chronicle/internal/gitx"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -45,17 +46,16 @@ func (r Repo) EffortPath(slug string) string {
 	return filepath.Join(r.Dir, "efforts", slug+".md")
 }
 
-// Append adds an entry to an effort's notes (creating the file) and commits.
+// Append adds an entry to an effort's notes (creating the file) and commits
+// it dated to the session. Entries stay in date order, whatever order
+// sessions are processed in.
 func (r Repo) Append(ctx context.Context, slug, title string, e Entry) error {
 	path := r.EffortPath(slug)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	var b strings.Builder
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		fmt.Fprintf(&b, "---\ntitle: %q\neffort: %s\ncreated: %s\n---\n\n# %s\n", title, slug, e.When.Format("2006-01-02"), title)
-	}
-	fmt.Fprintf(&b, "\n## %s · %s\n\n", e.When.Local().Format("2006-01-02 15:04"), oneLine(e.Title))
+	fmt.Fprintf(&b, "## %s · %s\n\n", e.When.Local().Format("2006-01-02 15:04"), oneLine(e.Title))
 	fmt.Fprintf(&b, "Session: `%s`\n\n", e.Session)
 	if e.Summary != "" {
 		fmt.Fprintf(&b, "%s\n\n", e.Summary)
@@ -72,19 +72,48 @@ func (r Repo) Append(ctx context.Context, slug, title string, e Entry) error {
 	if e.Outcome != "" {
 		fmt.Fprintf(&b, "Outcome: %s\n", e.Outcome)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
+	entry := strings.TrimRight(b.String(), "\n") + "\n"
+
+	old, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if _, err := f.WriteString(b.String()); err != nil {
-		f.Close()
-		return err
+	header, sections := splitSections(string(old))
+	if header == "" {
+		header = fmt.Sprintf("---\ntitle: %q\neffort: %s\n---\n\n# %s\n", title, slug, title)
 	}
-	if err := f.Close(); err != nil {
+	sections = append(sections, entry)
+	// "## 2006-01-02 15:04 · ..." sorts by date as text.
+	sort.SliceStable(sections, func(i, j int) bool { return sections[i] < sections[j] })
+	out := strings.TrimRight(header, "\n") + "\n"
+	for _, s := range sections {
+		out += "\n" + s
+	}
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
 		return err
 	}
 	rel, _ := filepath.Rel(r.Dir, path)
-	return r.commit(ctx, fmt.Sprintf("notes(%s): %s", slug, oneLine(e.Title)), rel)
+	repo, err := gitx.Init(r.Dir)
+	if err != nil {
+		return err
+	}
+	return gitx.CommitPathsAt(repo, fmt.Sprintf("notes(%s): %s", slug, oneLine(e.Title)), e.When, rel)
+}
+
+// splitSections splits a notes file into its header and its "## " entries.
+func splitSections(s string) (string, []string) {
+	parts := strings.Split(s, "\n## ")
+	header := parts[0]
+	if strings.HasPrefix(header, "## ") { // no header at all
+		parts[0] = strings.TrimPrefix(header, "## ")
+		header = ""
+		parts = append([]string{""}, parts...)
+	}
+	var sections []string
+	for _, p := range parts[1:] {
+		sections = append(sections, "## "+strings.TrimRight(p, "\n")+"\n")
+	}
+	return header, sections
 }
 
 // Read returns an effort's notes.

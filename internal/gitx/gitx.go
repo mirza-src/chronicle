@@ -31,8 +31,11 @@ func TokenAuth(token string) transport.AuthMethod {
 
 // Signature is the commit author: the user's git identity from the global
 // git config, or a neutral fallback.
-func Signature() *object.Signature {
-	sig := &object.Signature{Name: "chronicle", Email: "chronicle@localhost", When: time.Now()}
+func Signature() *object.Signature { return SignatureAt(time.Now()) }
+
+// SignatureAt is Signature dated when (backdated commits).
+func SignatureAt(when time.Time) *object.Signature {
+	sig := &object.Signature{Name: "chronicle", Email: "chronicle@localhost", When: when}
 	if cfg, err := config.LoadConfig(config.GlobalScope); err == nil {
 		if cfg.User.Name != "" {
 			sig.Name = cfg.User.Name
@@ -106,6 +109,11 @@ func Init(dir string) (*git.Repository, error) {
 // CommitPaths stages the given paths (relative to the work tree; removed
 // files are removed) and commits them. Nothing to commit is not an error.
 func CommitPaths(r *git.Repository, msg string, paths ...string) error {
+	return CommitPathsAt(r, msg, time.Now(), paths...)
+}
+
+// CommitPathsAt is CommitPaths with the commit dated when.
+func CommitPathsAt(r *git.Repository, msg string, when time.Time, paths ...string) error {
 	w, err := r.Worktree()
 	if err != nil {
 		return err
@@ -121,10 +129,10 @@ func CommitPaths(r *git.Repository, msg string, paths ...string) error {
 			return err
 		}
 	}
-	return commitStaged(w, msg)
+	return commitStaged(w, msg, when)
 }
 
-func commitStaged(w *git.Worktree, msg string) error {
+func commitStaged(w *git.Worktree, msg string, when time.Time) error {
 	st, err := w.Status()
 	if err != nil {
 		return err
@@ -139,7 +147,8 @@ func commitStaged(w *git.Worktree, msg string) error {
 	if !staged {
 		return nil
 	}
-	_, err = w.Commit(msg, &git.CommitOptions{Author: Signature()})
+	sig := SignatureAt(when)
+	_, err = w.Commit(msg, &git.CommitOptions{Author: sig, Committer: sig})
 	return err
 }
 
@@ -255,6 +264,11 @@ func (c *Copy) Changed() ([]string, error) {
 // CommitAll commits every change under prefix ("" for all). It reports
 // whether anything was committed.
 func (c *Copy) CommitAll(prefix, msg string) (bool, error) {
+	return c.CommitAllAt(prefix, msg, time.Now())
+}
+
+// CommitAllAt is CommitAll with the commit dated when.
+func (c *Copy) CommitAllAt(prefix, msg string, when time.Time) (bool, error) {
 	files, err := c.Changed()
 	if err != nil {
 		return false, err
@@ -268,7 +282,7 @@ func (c *Copy) CommitAll(prefix, msg string) (bool, error) {
 	if len(paths) == 0 {
 		return false, nil
 	}
-	return true, CommitPaths(c.Repo, msg, paths...)
+	return true, CommitPathsAt(c.Repo, msg, when, paths...)
 }
 
 // Push pushes the local branch to origin's branch of the same name. With
