@@ -206,9 +206,10 @@ var describeSchema = map[string]any{
 					"outcome":      map[string]any{"type": "string"},
 					"finished":     map[string]any{"type": "string", "enum": []string{"yes", "no", "unsure"}},
 					"finished_why": map[string]any{"type": "string"},
+					"worth_why":    map[string]any{"type": "string", "description": "one sentence: why this rating"},
 					"worth":        map[string]any{"type": "integer", "minimum": 1, "maximum": 5, "description": "how interesting this would be as a blog post"},
 				},
-				"required": []string{"title", "goal", "summary", "tried", "commands", "errors", "outcome", "finished", "finished_why", "worth"},
+				"required": []string{"title", "goal", "summary", "tried", "commands", "errors", "outcome", "finished", "finished_why", "worth_why", "worth"},
 			},
 		},
 	},
@@ -225,7 +226,12 @@ Rules:
 - title: a specific, readable headline for that goal (words with spaces, like a blog post title).
 - goal: one sentence.
 - Notes are facts only: summary (2-4 sentences, what happened), tried (approaches, including dead ends), commands (the important shell commands actually run, verbatim, at most 15), errors (key error messages, verbatim, shortened), outcome (where it ended: worked, failed, parked, and why).
-- worth: 1-5, how interesting this goal would be as (part of) a blog post about tinkering: 5 = a real adventure with problems, dead ends and a payoff that others would search for; 4 = a solid how-to or debugging story; 3 = a small but non-obvious trick; 2 = routine maintenance (bump inputs, fix lint, rename, update a path, commit or clone something, tweak a setting); 1 = nothing to tell.
+- worth_why, then worth: how interesting this goal would be as (part of) a blog post about tinkering, 1-5. Judge what a reader would learn, not how much work it was. Be strict: most goals are 1-2.
+  5: a real adventure with obstacles, dead ends and a payoff others would search for. Example: "Switching the laptop display between iGPU and dGPU at runtime without rebooting".
+  4: a solid debugging story or how-to with a non-obvious cause or fix. Example: "Zed renders a black window because llama-server took all the VRAM".
+  3: a small but genuinely surprising trick worth a short note. Example: "sudo can authenticate with a forwarded SSH agent key".
+  2: routine maintenance, however long it took: updating flake inputs, fixing lint or deprecations, renaming, moving or updating a path, committing, cloning, changing a setting, fixing a commit message. Example: "Update the Obsidian vault path in the Nix config".
+  1: nothing to tell: a question answered, a lookup, a decision not to do something.
 - Never include secrets, tokens or passwords; replace them with <secret>.
 - finished: "yes" if the goal was reached or explicitly given up in this session, "no" if work is clearly ongoing, "unsure" otherwise; explain in finished_why.`
 
