@@ -24,7 +24,7 @@ type Source interface {
 
 // All returns every adapter. The inbox is separate (it is not per home).
 func All() []Source {
-	return []Source{ClaudeCode{}, OpenCode{}, Zed{}, Zsh{}}
+	return []Source{ClaudeCode{}, Agy{}, OpenCode{}, Zed{}, Zsh{}}
 }
 
 func truncate(s string, n int) string {

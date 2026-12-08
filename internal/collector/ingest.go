@@ -65,6 +65,11 @@ func (c *Collector) Ingest(ctx context.Context) (int, error) {
 }
 
 func (c *Collector) denied(dir string) bool {
+	if sd := strings.TrimSuffix(c.Cfg.StateDir, "/"); sd != "" {
+		if dir == sd || strings.HasPrefix(dir, sd+"/") {
+			return true // never ingest chronicle's own drafting/interview worktrees
+		}
+	}
 	for _, p := range c.Cfg.Denylist {
 		p = strings.TrimSuffix(p, "/")
 		if dir == p || strings.HasPrefix(dir, p+"/") {

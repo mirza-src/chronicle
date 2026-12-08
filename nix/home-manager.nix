@@ -47,7 +47,7 @@ in
     agents.enable = mkOption {
       type = types.bool;
       default = true;
-      description = "Register chronicle's MCP server and skill with Claude Code, OpenCode and Zed.";
+      description = "Register chronicle's MCP server and skill with Antigravity (agy), Claude Code, OpenCode and Zed.";
     };
 
     collector = {
@@ -65,7 +65,7 @@ in
           "/run/current-system/sw/bin"
           "/run/wrappers/bin"
         ];
-        description = "Extra PATH entries for the service (where claude is found).";
+        description = "Extra PATH entries for the service (where agy/claude is found).";
       };
     };
   };
@@ -84,6 +84,10 @@ in
             command = exe;
             args = [ "mcp" ];
           };
+        };
+        programs.antigravity-cli = {
+          enableMcpIntegration = true;
+          skills.chronicle = ../skill;
         };
         programs.claude-code = {
           enableMcpIntegration = true;
@@ -116,8 +120,8 @@ in
             IOSchedulingClass = "idle";
             # chronicle does git, GitHub, notifications and GPU checks
             # through libraries (it reads gh's token from the keyring). It
-            # only starts two programs: claude (drafting) and Node (Quartz
-            # previews).
+            # only starts two programs: the coding agent (agy/claude, for
+            # drafting) and Node (Quartz previews).
             Environment = [
               "PATH=${lib.makeBinPath [ pkgs.nodejs_24 ]}:${lib.concatStringsSep ":" cfg.collector.extraPath}"
             ];

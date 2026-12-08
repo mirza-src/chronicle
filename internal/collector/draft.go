@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -145,6 +144,7 @@ func (c *Collector) draftPrompt(ctx context.Context, slug string) (string, error
 	if err != nil {
 		return "", err
 	}
+	keys = c.dedupSessionKeys(ctx, loadAgentSyncLinks(ctx, c.Cfg.AgentSyncDB), keys)
 	budget := 150000
 	for _, k := range keys {
 		var class string
@@ -234,7 +234,7 @@ tags: [finding, <2-4 lowercase tags>]
 
 Do not commit. When done, print only the path of the new post on the last line, prefixed with "POST: ".`
 
-// runDraft prepares the worktree, runs the drafter (Claude Code, headless)
+// runDraft prepares the worktree, runs the configured drafter headlessly
 // and then tries to publish.
 func (c *Collector) runDraft(ctx context.Context, j job) (string, error) {
 	cp, err := c.draftCopy(j.Slug)
@@ -243,7 +243,7 @@ func (c *Collector) runDraft(ctx context.Context, j job) (string, error) {
 	}
 	wt := cp.Dir
 	if path, _ := c.Store.Get(ctx, "draftpath:"+j.Slug); path == "" {
-		out, err := c.claude(ctx, wt, j.Prompt)
+		out, err := c.agent(ctx, wt, j.Prompt)
 		if err != nil {
 			return "", err
 		}
@@ -268,20 +268,6 @@ func (c *Collector) runDraft(ctx context.Context, j job) (string, error) {
 		}
 	}
 	return c.publishDraft(ctx, j.Slug)
-}
-
-func (c *Collector) claude(ctx context.Context, dir, prompt string) (string, error) {
-	cmd := exec.CommandContext(ctx, c.Cfg.Claude, "-p",
-		"--permission-mode", "acceptEdits",
-		"--allowedTools", "Read,Write,Edit,Glob,Grep",
-		"--output-format", "text")
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(prompt)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("claude: %w: %.1000s", err, out)
-	}
-	return string(out), nil
 }
 
 func postPath(out string) string {

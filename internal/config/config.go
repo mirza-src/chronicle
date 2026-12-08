@@ -65,10 +65,42 @@ type Config struct {
 	PreviewDir string `json:"previewDir"`
 	PreviewURL string `json:"previewURL"`
 
-	// Claude is the claude CLI used for drafting and interviews.
-	Claude string `json:"claude"`
+	// Agent configures the coding-agent CLI used for drafting, PR review
+	// comments, Voice Guide learning, and interviews.
+	Agent Agent `json:"agent"`
+	// Claude is the legacy claude CLI path; if set without an explicit
+	// Agent config, chronicle uses claude with this executable.
+	Claude string `json:"claude,omitempty"`
+	// AgentSyncDB is agentsync's SQLite state database used to deduplicate
+	// sessions synced across providers (empty disables deduplication).
+	AgentSyncDB string `json:"agentSyncDB"`
 	// Notify: "off" disables desktop notifications (sent over D-Bus).
 	Notify string `json:"notify"`
+}
+
+type Agent struct {
+	// Kind selects the CLI dialect: "agy" or "claude".
+	Kind string `json:"kind"`
+	// Bin is the executable name or path (defaults to Kind).
+	Bin string `json:"bin"`
+	// Model optionally pins a model (e.g. "gemini-4-neon-medium" for agy).
+	Model string `json:"model"`
+}
+
+// EffectiveKind returns the normalized agent kind ("agy" or "claude").
+func (a Agent) EffectiveKind() string {
+	if a.Kind != "" {
+		return a.Kind
+	}
+	return "agy"
+}
+
+// EffectiveBin returns the executable to invoke for this agent.
+func (a Agent) EffectiveBin() string {
+	if a.Bin != "" {
+		return a.Bin
+	}
+	return a.EffectiveKind()
 }
 
 type LLM struct {
@@ -132,6 +164,14 @@ func Load() (*Config, error) {
 		if err := json.Unmarshal(b, c); err != nil {
 			return nil, fmt.Errorf("%s: %w", Path(), err)
 		}
+		// Backwards compatibility: a config that sets "claude" without
+		// an explicit "agent" section keeps using Claude Code.
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(b, &raw) == nil {
+			if _, hasAgent := raw["agent"]; !hasAgent && c.Claude != "" {
+				c.Agent = Agent{Kind: "claude", Bin: c.Claude}
+			}
+		}
 	}
 	home, _ := os.UserHomeDir()
 	if c.Homes == nil {
@@ -167,7 +207,11 @@ func defaults() *Config {
 		ParkFor:       Duration{30 * 24 * time.Hour},
 		Interval:      Duration{5 * time.Minute},
 		MaxOpenDrafts: 10,
-		Claude:        "claude",
-		Notify:        "on",
+		Agent: Agent{
+			Kind:  "agy",
+			Model: "gemini-4-neon-medium",
+		},
+		AgentSyncDB: filepath.Join(home, ".local", "share", "agentsync", "state.db"),
+		Notify:      "on",
 	}
 }

@@ -32,6 +32,7 @@ func (c *Collector) Regroup(ctx context.Context) (int, error) {
 	rows.Close()
 	for _, q := range []string{
 		`DELETE FROM kv WHERE key LIKE 'processed-msgs:%' AND substr(key, 16) IN (SELECT key FROM sessions WHERE class IN ('full','unknown',''))`,
+		`DELETE FROM kv WHERE key LIKE 'processed-users:%' AND substr(key, 17) IN (SELECT key FROM sessions WHERE class IN ('full','unknown',''))`,
 		`DELETE FROM effort_sessions`,
 		`DELETE FROM efforts WHERE status NOT IN ('drafted','published')`,
 		`DELETE FROM nudges WHERE answered=0 AND kind IN ('assign','finished','quiet','visibility','cap')`,
@@ -40,7 +41,7 @@ func (c *Collector) Regroup(ctx context.Context) (int, error) {
 			return 0, err
 		}
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE sessions SET state='new' WHERE source != 'zsh' AND state IN ('processed','new') AND class IN ('full','unknown','')`)
+	res, err := tx.ExecContext(ctx, `UPDATE sessions SET state='new' WHERE source != 'zsh' AND state IN ('processed','new','duplicate') AND class IN ('full','unknown','')`)
 	if err != nil {
 		return 0, err
 	}

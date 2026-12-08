@@ -137,7 +137,7 @@ func (c *Collector) workComments(ctx context.Context, slug, url string, force bo
 			fmt.Fprintf(&b, "\n[%d] general comment:\n%s\n", cm.ID, text)
 		}
 	}
-	out, err := c.claude(ctx, cp.Dir, fmt.Sprintf(commentsPrompt, path, b.String()))
+	out, err := c.agent(ctx, cp.Dir, fmt.Sprintf(commentsPrompt, path, b.String()))
 	if err != nil {
 		return "", err
 	}

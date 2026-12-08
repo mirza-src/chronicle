@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,7 +37,7 @@ func init() {
 		"answer":    {"<id> <option>", "answer one question", cmdAnswer},
 		"findings":  {"", "list findings", cmdFindings},
 		"draft":     {"<slug|finding-id>", "draft a post now (ignores the cap)", cmdDraft},
-		"interview": {"<slug>", "edit a draft through an interview (Claude Code)", cmdInterview},
+		"interview": {"<slug>", "edit a draft through an interview with the configured agent", cmdInterview},
 		"brief":     {"<slug>", "print the interview brief (for any agent)", cmdBrief},
 		"mcp": {"", "serve MCP over stdio", func(ctx context.Context, c *collector.Collector, _ []string) error {
 			return mcpserver.Run(ctx, c, version)
@@ -242,9 +241,10 @@ func cmdInterview(ctx context.Context, c *collector.Collector, args []string) er
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, c.Cfg.Claude, b)
-	cmd.Dir = c.Cfg.StateDir + "/worktrees/" + args[0]
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd, err := c.InterviewCommand(ctx, c.Cfg.StateDir+"/worktrees/"+args[0], b)
+	if err != nil {
+		return err
+	}
 	return cmd.Run()
 }
 
@@ -261,9 +261,9 @@ func cmdStatus(ctx context.Context, c *collector.Collector, _ []string) error {
 	_ = db.QueryRowContext(ctx, `SELECT
 		COUNT(*) FILTER (WHERE state='new'),
 		COUNT(*) FILTER (WHERE state='processed'),
-		COUNT(*) FILTER (WHERE state='skipped')
+		COUNT(*) FILTER (WHERE state IN ('skipped','duplicate'))
 		FROM sessions WHERE source != 'zsh'`).Scan(&waiting, &done, &skipped)
-	fmt.Printf("Sessions: %d processed, %d waiting, %d skipped (subagents, empty)\n\n", done, waiting, skipped)
+	fmt.Printf("Sessions: %d processed, %d waiting, %d skipped (subagents, empty, duplicates)\n\n", done, waiting, skipped)
 
 	es, err := c.Store.Efforts(ctx)
 	if err != nil {

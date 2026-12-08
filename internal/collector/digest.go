@@ -45,7 +45,7 @@ func Digest(s *session.Session, max int) string {
 // toolInput shows the most telling field of common tools' JSON input.
 func toolInput(tc session.ToolCall) string {
 	in := tc.Input
-	for _, field := range []string{`"command":`, `"file_path":`, `"pattern":`, `"path":`, `"url":`, `"query":`} {
+	for _, field := range []string{`"command":`, `"CommandLine":`, `"file_path":`, `"Path":`, `"pattern":`, `"path":`, `"url":`, `"query":`} {
 		if i := strings.Index(in, field); i >= 0 {
 			return in[i:]
 		}

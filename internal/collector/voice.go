@@ -122,7 +122,7 @@ func (c *Collector) LearnVoice(ctx context.Context, slug string) error {
 	if strings.TrimSpace(string(first)) == strings.TrimSpace(published) {
 		return nil
 	}
-	out, err := c.claude(ctx, cp.Dir, fmt.Sprintf(voicePrompt, first, published, c.commentsText(ctx, slug)))
+	out, err := c.agent(ctx, cp.Dir, fmt.Sprintf(voicePrompt, first, published, c.commentsText(ctx, slug)))
 	if err != nil {
 		return err
 	}

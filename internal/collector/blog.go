@@ -111,7 +111,7 @@ func newPost(wt string) string {
 }
 
 // runTool runs an external program chronicle can't replace with a library:
-// the claude agent and Node (npm/npx) for Quartz previews.
+// the coding agent (agy or claude) and Node (npm/npx) for Quartz previews.
 func runTool(ctx context.Context, dir string, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir

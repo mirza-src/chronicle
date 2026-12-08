@@ -231,7 +231,7 @@ func (c *Collector) refresh(ctx context.Context, slug string, redraft bool) (str
 		if err != nil {
 			return "", err
 		}
-		out, err := c.claude(ctx, cp.Dir, prompt)
+		out, err := c.agent(ctx, cp.Dir, prompt)
 		if err != nil {
 			return "", err
 		}
@@ -286,7 +286,7 @@ func (c *Collector) refresh(ctx context.Context, slug string, redraft bool) (str
 		did = "rebased onto " + c.Cfg.BlogBranch
 		if !editedByMirza && c.specOf(ctx, slug) < DraftSpec {
 			notesText, _ := c.notes().Read(slug)
-			out, err := c.claude(ctx, cp.Dir, fmt.Sprintf(revisePrompt, path, notesText))
+			out, err := c.agent(ctx, cp.Dir, fmt.Sprintf(revisePrompt, path, notesText))
 			if err != nil {
 				return "", err
 			}

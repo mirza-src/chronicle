@@ -66,12 +66,13 @@ func (c *Collector) ProcessSettled(ctx context.Context, limit int) (int, error) 
 	if err != nil {
 		return 0, err
 	}
+	links := loadAgentSyncLinks(ctx, c.Cfg.AgentSyncDB)
 	done := 0
 	for _, r := range rows {
 		if err := ctx.Err(); err != nil {
 			return done, err
 		}
-		err := c.processSession(ctx, r)
+		err := c.processSession(ctx, r, links)
 		if errors.Is(err, llm.ErrBusy) {
 			c.Log.Info("gpu busy, pausing", "reason", err)
 			return done, nil
@@ -85,7 +86,7 @@ func (c *Collector) ProcessSettled(ctx context.Context, limit int) (int, error) 
 	return done, nil
 }
 
-func (c *Collector) processSession(ctx context.Context, r store.SessionRow) error {
+func (c *Collector) processSession(ctx context.Context, r store.SessionRow, links *linkGraph) error {
 	if source.IsContext(r.Source) {
 		return c.Store.SetSessionState(ctx, r.Key, "processed")
 	}
@@ -102,14 +103,24 @@ func (c *Collector) processSession(ctx context.Context, r store.SessionRow) erro
 	if v, _ := c.Store.Get(ctx, "deny-dir:"+s.Dir); v != "" {
 		return c.Store.SetSessionState(ctx, r.Key, "skipped")
 	}
+	skipDup, priorUsers := c.dedupDecision(ctx, links, r, s)
+	if skipDup {
+		return c.Store.SetSessionState(ctx, r.Key, "duplicate")
+	}
 	// A resumed session: only what was added since it was last processed.
 	total := len(s.Messages)
+	totalUsers := userMessageCount(s)
 	if done, _ := c.Store.Get(ctx, "processed-msgs:"+r.Key); done != "" {
 		if n, err := strconv.Atoi(done); err == nil && n > 0 && n <= total {
 			s.Messages = s.Messages[n:]
 			if s.Empty() {
 				return c.Store.SetSessionState(ctx, r.Key, "processed")
 			}
+		}
+	} else if priorUsers > 0 {
+		s.Messages = sliceAfterUserMessages(s.Messages, priorUsers)
+		if s.Empty() {
+			return c.Store.SetSessionState(ctx, r.Key, "duplicate")
 		}
 	}
 	if v, _ := c.Store.Get(ctx, "full-dir:"+s.Dir); v != "" && res.Class == classify.Unknown {
@@ -137,6 +148,7 @@ func (c *Collector) processSession(ctx context.Context, r store.SessionRow) erro
 		return err
 	}
 	_ = c.Store.Set(ctx, "processed-msgs:"+r.Key, strconv.Itoa(total))
+	_ = c.Store.Set(ctx, "processed-users:"+r.Key, strconv.Itoa(totalUsers))
 	return c.Store.SetSessionState(ctx, r.Key, "processed")
 }
 
