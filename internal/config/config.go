@@ -189,7 +189,7 @@ func defaults() *Config {
 	return &Config{
 		Machine:     host,
 		StateDir:    filepath.Join(home, ".local", "share", "chronicle"),
-		NotesRepo:   filepath.Join(home, "src", "personal", "tinkering-notes"),
+		NotesRepo:   filepath.Join(home, ".local", "share", "chronicle", "notes"),
 		BlogRepo:    filepath.Join(home, "src", "personal", "tinkering"),
 		BlogBranch:  "main",
 		Inbox:       filepath.Join(home, ".local", "share", "chronicle-inbox"),
